@@ -1,11 +1,12 @@
 # Changelog
 
-## 0.0.1 (Initial release)
+## 0.0.1
 
-- Initial release of the general-purpose CMake build toolbar for Windows (`jfly-tk.cmake-build-bar`).
-- Five toolbar buttons: Build, Reconfigure, Clean, Run, and Stop, scoped to projects containing `CMakeLists.txt`.
-- Build types `Debug`, `RelWithDebInfo`, `Release`, `MinSizeRel`, plus generator, compiler, and optional toolchain-file selection in a single modal input form.
-- Auto-detection of existing CMake build directories, compatible generators/compilers, CMake and Ninja binaries, MSVC (`vcvars64.bat`) environments, Qt kits, and built executables.
-- Automatic CMake cache cleanup when switching generator, compiler family, or toolchain file; root-directory safety guards.
-- `problemPatterns` for GCC/Clang, MSVC, and CMake errors, surfaced to the Problems panel via background commands.
-- Declared `requires` check for `pwsh.exe` (PowerShell 7).
+Initial release of `jfly-tk.cmake-build-bar` (Windows, Winc >= 0.4.0).
+
+- Pure declarative plugin (`type: declarative`) with native `contributes.settings` for build type, generator, compiler, toolchain file, build directory, target, run executable, Qt directory, and extra arguments.
+- Four toolbar buttons (`结束`, `构建运行`, `清理`, `配置`), visible only when `CMakeLists.txt` exists in the project root; 配置 opens Winc's native Settings page.
+- Zero input popups on action buttons; live streaming output in Winc's integrated terminal with `problemPattern` diagnostics and auto-save before build/clean/configure.
+- Automatic build directory, generator, compiler, Qt kit, and executable detection for MSVC, Clang-CL, and GCC/MinGW projects; Qt is optional.
+- `构建运行` stops previously running target executables before linking; `clean` respects dry-run; target process matching avoids killing unrelated same-name processes.
+- Requires only `pwsh.exe` (PowerShell 7) and declares scoped `process` permission for `pwsh.exe`.

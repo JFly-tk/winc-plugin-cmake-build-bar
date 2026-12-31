@@ -9,6 +9,7 @@
 
   动作（-Action / CMAKE_BAR_ACTION）：
     build      按需配置并编译目标（生成器/编译器/工具链不一致时自动清理 CMake 缓存）
+    build-run  先执行 build，编译成功后再启动可执行文件
     configure  清理构建目录的 CMake 缓存状态后重新配置
     clean      清理编译产物（cmake --build --target clean）
     run        启动已构建的可执行文件
@@ -78,6 +79,9 @@ foreach ($paramName in @('Generator', 'Compiler', 'ToolchainFile', 'BuildDir', '
     Set-Variable -Name $paramName -Value ''
   }
 }
+
+# 配置来源：命令行显式 -Param > Winc 插件设置透传的 CMAKE_BAR_* 环境变量 > 内置默认（auto 自动检测）。
+# 不在磁盘另存私有配置缓存，确保 Winc 原生「插件设置」是唯一配置入口。
 
 # ============================================================
 # Visual Studio / 工具链发现
@@ -735,6 +739,7 @@ function Invoke-CleanAction {
 
   $cleanArgs = @('--build', $buildDirAbs, '--config', $BuildType, '--target', 'clean')
   Write-Detail ("cmake " + ($cleanArgs -join ' '))
+  if ($DryRun) { return }
   & $script:CmakeExe @cleanArgs
   $code = $LASTEXITCODE
   if ($code -ne 0) { Fail "清理失败（退出码 $code）" }
@@ -831,6 +836,7 @@ function Invoke-RunAction {
 }
 
 function Invoke-StopAction {
+  param([switch]$QuietIfNone)
   Write-Host ''
   Write-Host '==== CMake 构建栏：结束进程 ====' -ForegroundColor Cyan
   Write-Detail "构建目录：$buildDirAbs  构建类型：$BuildType"
@@ -850,7 +856,7 @@ function Invoke-StopAction {
         return (-not $RunExe -and $pNorm.StartsWith($dirNorm) -and $pNorm -notmatch '\\CMakeFiles\\')
       } catch { return $false }
     })
-    if (-not $matched.Count -and $RunExe) { $matched = $procs }
+    if (-not $matched.Count -and -not (Test-AutoValue $RunExe)) { $matched = $procs }
     if ($matched.Count -eq 0 -and $procs.Count -gt 0 -and -not (Test-Path -LiteralPath $exe -PathType Leaf)) {
       # exe 已被清理掉时按名字兜底
       $matched = $procs
@@ -862,7 +868,7 @@ function Invoke-StopAction {
   }
 
   if ($killed -eq 0) {
-    Write-Host '  [提示] 未检测到正在运行的目标进程。' -ForegroundColor Yellow
+    if (-not $QuietIfNone) { Write-Host '  [提示] 未检测到正在运行的目标进程。' -ForegroundColor Yellow }
     return
   }
   Write-Host "  [完成] 已结束 $killed 个目标进程。" -ForegroundColor Green
@@ -873,7 +879,7 @@ function Invoke-StopAction {
 # ============================================================
 if (-not $Action) { Fail '缺少 Action（build / configure / clean / run / stop）' }
 $Action = $Action.ToLowerInvariant()
-if ($Action -notin @('build', 'configure', 'clean', 'run', 'stop')) { Fail "未知的 Action：$Action" }
+if ($Action -notin @('build', 'build-run', 'configure', 'clean', 'run', 'stop')) { Fail "未知的 Action：$Action" }
 if (-not $ProjectRoot) { Fail '缺少 ProjectRoot（应由 Winc 通过 ${project:root} 传入）' }
 if (-not (Test-Path -LiteralPath $ProjectRoot -PathType Container)) { Fail "项目根目录不存在：$ProjectRoot" }
 
@@ -887,6 +893,11 @@ $buildDirAbs = Resolve-BuildDirectory
 $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
 switch ($Action) {
   'build'     { Invoke-BuildAction }
+  'build-run' {
+    if (-not $DryRun) { Invoke-StopAction -QuietIfNone }
+    Invoke-BuildAction
+    if (-not $DryRun) { Invoke-RunAction } else { Write-Detail '（DryRun）编译通过后执行运行步骤' }
+  }
   'configure' { Invoke-ConfigureFreshAction }
   'clean'     { Invoke-CleanAction }
   'run'       { Invoke-RunAction }

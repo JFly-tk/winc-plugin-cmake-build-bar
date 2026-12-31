@@ -1,76 +1,51 @@
 # CMake Build Bar
 
-通用 CMake 构建与运行工具栏（声明式 Winc 插件，Windows 平台），面向任意根目录包含 `CMakeLists.txt` 的 CMake 工程，不绑定特定项目、语言目标或 Qt 版本。
+[中文文档](README.zh-CN.md)
 
-[中文文档](README.zh-CN.md) · License: MIT · Requires Winc >= 0.4.0
+General-purpose CMake build and run toolbar plugin for [Winc](https://winc.si) (`jfly-tk.cmake-build-bar`), built as a pure **declarative** plugin (`type: declarative`) with native plugin settings and integrated-terminal commands. Supports Windows and works with any CMake project (MSVC, Clang-CL, GCC/MinGW; Qt optional, never required).
 
-## Features
+## Toolbar buttons
 
-- **Five toolbar buttons**: Stop (`结束运行`), Run (`运行`), Clean (`清理`), Reconfigure (`重新配置`), and Build (`构建`). Buttons only appear when `CMakeLists.txt` exists at the project root.
-- **Build type selection**: `Debug`, `RelWithDebInfo` (initial selection), `Release`, `MinSizeRel` — passed via `-DCMAKE_BUILD_TYPE` for single-config generators and `--config` for multi-config generators.
-- **Generator selection**: `auto` (default), Ninja, Ninja Multi-Config, Visual Studio 18 2026 / 17 2022 / 16 2019 (MSBuild), NMake Makefiles, MinGW Makefiles.
-- **Compiler selection**: `auto` (default), `msvc` (auto-imports `vcvars64.bat` via `vswhere` lookup), `clang-cl` (LLVM for MSVC, auto-loads MSVC environment), `gcc` (MinGW-w64). Incompatible generator/compiler combinations are rejected up front with clear Chinese error messages instead of failing mid-build.
-- **Toolchain file support**: Optional `CMAKE_TOOLCHAIN_FILE` field with a file picker; empty value reuses any toolchain file already recorded in the build cache.
-- **Full auto-detection**:
-  - *Build directory*: reuses an existing build folder (such as `build`, `out/build/...`, etc.) whose `CMakeCache.txt` matches your chosen generator/compiler/toolchain, and creates `build/` otherwise. Refuses to use the project root itself as a build directory.
-  - *Cache mismatch handling*: when generator, compiler family, or toolchain file changes, stale CMake cache and generated build-system files are removed automatically before reconfiguring.
-  - *Generator/compiler defaults*: `auto` reuses compatible cache entries first; for fresh folders it prefers Ninja, then an installed Visual Studio generator. MSVC auto-activation uses `vswhere` and sets `$env:TrackFileAccess='false'` to avoid MSBuild tracker hangs.
-  - *Qt*: `qtDir` defaults to `auto` — reuses cached Qt paths or discovers a matching kit (e.g. under `C:\Qt`) when the project uses Qt. Set `-` to omit Qt hints.
-  - *Run/Stop executable lookup*: finds the built `.exe` by target name or by scoring candidates (matching config subfolder, project name, newest timestamp), excluding CMake helper tools. `stop` matches processes by full executable path to avoid killing unrelated processes with the same name.
-- **Problems integration**: Build, reconfigure, and clean run in Winc's background output panel (`"in": "background"`) with `problemPatterns` covering GCC/Clang (`winc:gcc`), MSVC (`file(line,col): error/warning ...`, including MSBuild `1>` prefixes and trailing `[...vcxproj]` groups), and CMake error headers (`CMake Error at file:line (...)`). Diagnostics show up in the Problems panel and inline in the editor.
+The plugin contributes **4 buttons** on the plugin toolbar and only appears when `CMakeLists.txt` exists at the project root (`when.projectFiles`):
 
-## External dependency: PowerShell 7
+| Button | Icon | Action |
+| --- | --- | --- |
+| 结束 | stop | Stops running executable(s) belonging to the current build directory / configured `runExe`. |
+| 构建运行 | run | Stops old target processes, configures (if needed), builds, and launches the executable. Compiler errors/warnings are matched into Winc's Problems panel. |
+| 清理 | clean | Runs `cmake --build <buildDir> --target clean`. |
+| 配置 | configure | Opens Winc's native Settings window (`settings` command), where plugin settings are listed. |
 
-The helper script (`scripts/cmake-build.ps1`) requires **PowerShell 7** (`pwsh.exe`, declared via `#requires -Version 7.0`). The manifest declares `requires` for `pwsh.exe`, so Winc checks `PATH` before running commands and offers a direct link to Microsoft's installation guide if PowerShell 7 is missing.
+Clicking an action button runs **immediately without input dialogs** and streams output live in Winc's integrated terminal. Additional commands (`仅构建`, `运行`, `重新配置`) are available from the Command Palette.
 
-CMake itself does not have to be on `PATH`: the script locates it via `PATH`, Visual Studio's bundled CMake, or Qt's CMake.
+## Settings (插件设置)
 
-## How the input form works
+Parameters are declared with `contributes.settings` and edited in **Settings → Plugins → CMake 构建调试栏** (click the toolbar **配置** button to open Settings, then select the plugin in the sidebar). Settings persist across restarts, always display their saved values when reopened, and can be overridden per project with Winc's per-project setting mode.
 
-Clicking **构建 (Build)** or **重新配置 (Reconfigure)** opens **one modal form dialog** showing four fields at once — Build Type, Generator, Compiler, and Toolchain File (it is **not** a sequence of four pop-ups). All four fields have `remember: false`, so every invocation shows their initial values (`RelWithDebInfo`, `auto`, `auto`, empty) rather than remembering your previous answer. Click **运行 (Run)** in the form to confirm or **取消 (Cancel)** to abort without running anything. **运行 (Run)** and **清理 (Clean)** show the same single form with just the Build Type field; **结束运行 (Stop)** runs immediately with no form.
+| Setting key | Title | Default | Description |
+| --- | --- | --- | --- |
+| `buildType` | 构建类型 | `RelWithDebInfo` | `Debug`, `RelWithDebInfo`, `Release`, or `MinSizeRel`. |
+| `generator` | 生成器 | `auto` | CMake generator (e.g. `Ninja`, `Ninja Multi-Config`, `Visual Studio 17 2022`). `auto` reuses existing cache or picks Ninja / VS automatically. |
+| `compiler` | 编译器 | `auto` | `auto`, `msvc`, `clang-cl`, or `gcc`. |
+| `toolchainFile` | 工具链文件 | `""` | Optional `CMAKE_TOOLCHAIN_FILE` path; empty reuses cache value if present. |
+| `buildDir` | 构建目录 | `auto` | `auto` scores existing build directories (`build`, `build/*`, `out/build/*`, etc.) by matching generator/compiler, or falls back to `<root>/build`. |
+| `target` | 构建目标 | `all` | `all` builds everything; a specific target name also guides executable lookup for Run/Stop. |
+| `runExe` | 运行可执行文件 | `auto` | `auto` finds the target/project executable in the build directory; supports explicit relative/absolute path and `<BuildType>` placeholder. |
+| `qtDir` | Qt 根目录 | `auto` | `auto` detects Qt only if the project references Qt; `-` disables Qt detection entirely; or provide a Qt kit directory. |
+| `extraArgs` | 额外 CMake 参数 | `""` | Extra flags appended to `cmake -S ... -B ...` configure command. |
 
-## Settings
+## Requirements and external tools
 
-All settings are global by default and can also be set **per project** in Winc's settings UI (per-project override switch in the plugin settings page), which is handy when a particular repository needs a fixed `target` or `qtDir` while everything else stays automatic.
+- Windows, Winc `>= 0.4.0`.
+- PowerShell 7 (`pwsh.exe` available in `PATH`). **Python is not required.**
+- CMake (`cmake.exe` in `PATH`, Visual Studio bundled CMake, or `C:\Qt\Tools\CMake_64\bin\cmake.exe`).
+- Toolchain matching your settings: Visual Studio C++ desktop workload (`vcvars64.bat` / MSBuild) for `msvc`, LLVM/Visual Studio `clang-cl` for `clang-cl`, or MinGW-w64 for `gcc`. Ninja (`ninja.exe` in `PATH` or bundled with VS/Qt) is used for Ninja generators.
 
-| Setting key | Default | Description |
-|---|---|---|
-| `buildDir` | `""` | Empty or `auto` for auto-detection; otherwise a path relative to the project root (e.g. `build/debug`) or an absolute path. |
-| `target` | `""` | Target passed to `cmake --build --target`. Empty, `-`, or `all` builds all targets. |
-| `runExe` | `""` | Explicit executable path for Run/Stop (absolute, or relative to the build directory / project root; `<BuildType>` placeholder supported). Empty = auto-detect. |
-| `qtDir` | `"auto"` | `auto` reuses cached or auto-detected Qt; `-` disables Qt hints; or provide an explicit Qt prefix path such as `C:/Qt/5.15.2/msvc2019_64`. |
-| `extraArgs` | `""` | Extra arguments appended to the CMake configure command (whitespace-separated), e.g. `-DCMAKE_RUNTIME_OUTPUT_DIRECTORY=bin`. |
+## Permissions and data behavior
 
-## Installation
-
-### From the Winc plugin registry
-
-Once published to the registry, search for `jfly-tk.cmake-build-bar` in Winc's plugin store and click Install. Grant the `process` permission when prompted on first run, and ensure PowerShell 7 (`pwsh.exe`) is installed and on `PATH`.
-
-### Development mode (local folder)
-
-Add this plugin's absolute folder path to `plugins.dev` and `plugins.active` (set value to `true`) in Winc's `config.json`, then reload the Winc window (Developer: Reload Window).
-
-### Sideload ZIP
-
-```powershell
-winc plugin pack <path-to-plugin-dir> -o jfly-tk.cmake-build-bar-0.0.1.zip
-```
-
-`winc plugin pack` validates the manifest and bundles `plugin.json`, `LICENSE`, README files, and `scripts/cmake-build.ps1`. Import the resulting zip from Winc's plugin page.
-
-## Running the script manually
-
-You can also invoke `scripts/cmake-build.ps1` directly from a terminal:
-
-```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/cmake-build.ps1 `
-  -Action build -ProjectRoot "D:\path\to\project" `
-  -BuildType Debug -Generator auto -Compiler auto
-
-# Dry run: resolve everything and print the CMake commands without touching files
-pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/cmake-build.ps1 `
-  -Action build -ProjectRoot "D:\path\to\project" -DryRun
-```
-
-Parameters: `-Action` (`build`, `configure`, `clean`, `run`, `stop`), `-ProjectRoot`, `-BuildType`, `-Generator`, `-Compiler`, `-ToolchainFile`, `-BuildDir`, `-TargetName`, `-RunExe`, `-QtDir`, `-ExtraArgs`, and `-DryRun`. Environment variables prefixed with `CMAKE_BAR_` (`CMAKE_BAR_ACTION`, `CMAKE_BAR_BUILD_TYPE`, etc.) are also honored.
+- Declared permission: `process` limited to launching `pwsh.exe` (`{"kind": "process", "command": "pwsh.exe"}`), not blanket `process`. Only this PowerShell process is launched by Winc; child tools (`cmake`, build tools, the built executable) run as its child processes.
+- **First install / permission change prompt**: Winc holds newly declared or changed permissions as *pending* and shows a yellow permission notice. Until you approve it, Winc skips registering the plugin's `pwsh.exe` commands, so the execution buttons cannot run yet and Settings → Plugins may list button-target warnings for them (this is Winc's normal permission mechanism, not a plugin fault). To grant it:
+  1. Click **Allow (允许)** on the yellow permission notification, **or**
+  2. Open **Settings → Plugins → CMake Build Bar (CMake 构建调试栏)** and turn on the `pwsh.exe` process permission toggle.
+- After granting once, all execution buttons work immediately and no prompt appears again on restart. The **配置** button uses Winc's built-in `settings` action and needs no process permission.
+- The script reads local `CMakeLists.txt` and `CMakeCache.txt`, invokes local CMake / build tools, and starts or stops the built executable for the Run/Stop buttons.
+- The plugin itself makes **no network requests and uploads no data**. Winc stores plugin settings locally. Normal CMake/build operations may download dependencies or access files according to your project's CMake configuration.

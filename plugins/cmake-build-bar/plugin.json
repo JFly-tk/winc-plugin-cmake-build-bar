@@ -7,14 +7,16 @@
   "version": "0.0.1",
   "winc": ">=0.4.0",
   "license": "MIT",
-  "description": "通用 CMake 工具栏（构建/重新配置/清理/运行/结束），可选构建类型、生成器、编译器与工具链文件；支持自动检测已有构建目录、生成器、编译器和 Qt 路径，编译错误自动进入问题面板。",
+  "description": "通用 CMake 工具栏（结束、构建运行、清理、配置），构建参数通过插件设置配置，按钮零弹窗在集成终端实时执行并同步问题面板。",
   "platforms": ["windows"],
   "categories": ["tools"],
-  "permissions": ["process"],
+  "permissions": [
+    { "kind": "process", "command": "pwsh.exe" }
+  ],
   "requires": [
     {
       "program": "pwsh.exe",
-      "message": "需要 PowerShell 7（pwsh）来运行插件构建脚本，请先安装 PowerShell 7。",
+      "message": "需要 PowerShell 7（pwsh）来运行插件构建脚本，请先安装并加入 PATH。",
       "url": "https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows"
     }
   ],
@@ -42,98 +44,76 @@
   "contributes": {
     "settings": [
       {
-        "key": "buildDir",
-        "title": "构建目录",
-        "description": "留空或填 auto 表示自动检测：优先复用项目中已有 CMakeCache.txt 且匹配本次选择的构建目录（含 build/*、out/build/* 等常见位置），找不到则新建 build。也可填相对项目根目录的路径（如 build/debug）或绝对路径。",
-        "type": "string",
-        "default": ""
-      },
-      {
-        "key": "target",
-        "title": "构建目标",
-        "description": "cmake --build --target 名称。留空表示构建全部目标，并在运行时自动探测可执行文件；设为 - 或 all 同样表示构建全部。",
-        "type": "string",
-        "default": ""
-      },
-      {
-        "key": "runExe",
-        "title": "运行可执行文件（可选）",
-        "description": "指定运行/结束时可执行文件路径（绝对路径，或相对构建目录/项目根目录的路径，可写 <BuildType> 占位）。留空时按目标名或自动探测构建产物。",
-        "type": "string",
-        "default": ""
-      },
-      {
-        "key": "qtDir",
-        "title": "Qt 根目录",
-        "description": "默认 auto：自动沿用已有缓存中的 Qt 路径；若工程引用了 Qt 且未配置过，则尝试在常见目录（如 C:/Qt）匹配编译器的套件。设为 - 表示不传 Qt 路径。",
-        "type": "string",
-        "default": "auto"
-      },
-      {
-        "key": "extraArgs",
-        "title": "额外 CMake 配置参数",
-        "description": "追加到 cmake 配置命令末尾的额外参数，按空白分隔，例如 -DCMAKE_RUNTIME_OUTPUT_DIRECTORY=bin -DENABLE_TESTS=OFF。",
-        "type": "string",
-        "default": ""
-      }
-    ],
-    "inputs": [
-      {
         "key": "buildType",
         "title": "构建类型",
-        "description": "本次构建使用的配置（Ninja/NMake 对应 CMAKE_BUILD_TYPE；Visual Studio/Ninja Multi-Config 对应 --config）",
+        "description": "CMake 构建配置（Debug / RelWithDebInfo / Release / MinSizeRel）。",
         "type": "choice",
         "options": ["Debug", "RelWithDebInfo", "Release", "MinSizeRel"],
-        "optionLabels": [
-          "Debug（调试）",
-          "RelWithDebInfo（优化 + 调试符号）",
-          "Release（发布）",
-          "MinSizeRel（最小体积）"
-        ],
-        "default": "RelWithDebInfo",
-        "remember": false
+        "default": "RelWithDebInfo"
       },
       {
         "key": "generator",
         "title": "生成器",
-        "description": "选「自动」优先沿用已有构建缓存的生成器；新目录优先 Ninja，其次本机安装的 Visual Studio。与缓存不一致时自动清理 CMake 缓存后重配。",
-        "type": "choice",
-        "options": ["auto", "Ninja", "Ninja Multi-Config", "Visual Studio 18 2026", "Visual Studio 17 2022", "Visual Studio 16 2019", "NMake Makefiles", "MinGW Makefiles"],
-        "optionLabels": [
-          "自动检测（优先复用已有缓存）",
-          "Ninja（单配置，增量构建快）",
-          "Ninja Multi-Config（多配置 Ninja）",
-          "Visual Studio 18 2026（MSBuild）",
-          "Visual Studio 17 2022（MSBuild）",
-          "Visual Studio 16 2019（MSBuild）",
-          "NMake Makefiles",
-          "MinGW Makefiles"
-        ],
+        "description": "CMake 生成器（如 Ninja、Ninja Multi-Config、Visual Studio 17 2022）；auto 表示优先沿用已有缓存，否则自动选择。",
+        "type": "string",
         "default": "auto",
-        "remember": false
+        "placeholder": "auto"
       },
       {
         "key": "compiler",
         "title": "编译器",
-        "description": "编译器工具链。选「自动」优先沿用缓存编译器并保证与生成器兼容，否则优先 MSVC（自动加载 vcvars64），无 MSVC 时回退 Clang-CL / GCC。",
+        "description": "编译器工具链；auto 优先沿用缓存，否则自动检测 MSVC / Clang-CL / GCC。",
         "type": "choice",
         "options": ["auto", "msvc", "clang-cl", "gcc"],
-        "optionLabels": [
-          "自动检测（优先复用缓存，默认 MSVC）",
-          "MSVC（Visual Studio 生成工具，自动加载 vcvars64）",
-          "Clang-CL（LLVM，兼容 MSVC 环境）",
-          "GCC（MinGW-w64）"
-        ],
-        "default": "auto",
-        "remember": false
+        "default": "auto"
       },
       {
         "key": "toolchainFile",
-        "title": "工具链文件（可选）",
-        "description": "传给 CMAKE_TOOLCHAIN_FILE（例如 vcpkg 或交叉编译工具链）；可留空或点击浏览选择，留空时若已有缓存指定了工具链文件会自动沿用",
-        "type": "file",
-        "required": false,
-        "remember": false
+        "title": "工具链文件",
+        "description": "CMAKE_TOOLCHAIN_FILE 路径（相对项目或绝对路径）；留空时自动沿用缓存中的工具链文件。",
+        "type": "string",
+        "default": "",
+        "placeholder": "留空自动沿用缓存（可选）"
+      },
+      {
+        "key": "buildDir",
+        "title": "构建目录",
+        "description": "auto 表示自动选择已有缓存匹配的构建目录（无缓存则用 build），也可填相对或绝对路径。",
+        "type": "string",
+        "default": "auto",
+        "placeholder": "auto"
+      },
+      {
+        "key": "target",
+        "title": "构建目标",
+        "description": "all 构建全部目标；也可填具体 target 名称，便于自动定位可执行文件。",
+        "type": "string",
+        "default": "all",
+        "placeholder": "all"
+      },
+      {
+        "key": "runExe",
+        "title": "运行可执行文件",
+        "description": "auto 自动查找构建产物；也可填相对/绝对路径，支持 <BuildType> 占位符。",
+        "type": "string",
+        "default": "auto",
+        "placeholder": "auto"
+      },
+      {
+        "key": "qtDir",
+        "title": "Qt 根目录",
+        "description": "auto 自动检测（工程未引用 Qt 则不传）；填 - 强制不传 Qt 路径；也可填 Qt 套件目录。",
+        "type": "string",
+        "default": "auto",
+        "placeholder": "auto"
+      },
+      {
+        "key": "extraArgs",
+        "title": "额外 CMake 参数",
+        "description": "追加到 cmake 配置命令的额外参数（空格分隔，如 -DCMAKE_PREFIX_PATH=...）。",
+        "type": "string",
+        "default": "",
+        "placeholder": "可选，例如 -DBUILD_SHARED_LIBS=ON"
       }
     ],
     "commands": [
@@ -141,14 +121,19 @@
         "id": "stop",
         "title": "结束运行",
         "command": "pwsh.exe",
-        "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${plugin:dir}/scripts/cmake-build.ps1", "-ProjectRoot", "${project:root}"],
-        "cwd": "${plugin:dir}",
+        "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${plugin:dir}/scripts/cmake-build.ps1", "-ProjectRoot", "${project:root}", "-Action", "stop"],
         "env": {
-          "CMAKE_BAR_ACTION": "stop",
+          "CMAKE_BAR_BUILD_TYPE": "${setting:buildType}",
+          "CMAKE_BAR_GENERATOR": "${setting:generator}",
+          "CMAKE_BAR_COMPILER": "${setting:compiler}",
+          "CMAKE_BAR_TOOLCHAIN_FILE": "${setting:toolchainFile}",
           "CMAKE_BAR_BUILD_DIR": "${setting:buildDir}",
           "CMAKE_BAR_TARGET": "${setting:target}",
-          "CMAKE_BAR_RUN_EXE": "${setting:runExe}"
+          "CMAKE_BAR_RUN_EXE": "${setting:runExe}",
+          "CMAKE_BAR_QT_DIR": "${setting:qtDir}",
+          "CMAKE_BAR_EXTRA_ARGS": "${setting:extraArgs}"
         },
+        "cwd": "${project:root}",
         "shell": false,
         "in": "terminal",
         "when": { "projectFiles": ["CMakeLists.txt"] }
@@ -157,15 +142,19 @@
         "id": "run",
         "title": "运行",
         "command": "pwsh.exe",
-        "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${plugin:dir}/scripts/cmake-build.ps1", "-ProjectRoot", "${project:root}"],
-        "cwd": "${plugin:dir}",
+        "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${plugin:dir}/scripts/cmake-build.ps1", "-ProjectRoot", "${project:root}", "-Action", "run"],
         "env": {
-          "CMAKE_BAR_ACTION": "run",
-          "CMAKE_BAR_BUILD_TYPE": "${input:buildType}",
+          "CMAKE_BAR_BUILD_TYPE": "${setting:buildType}",
+          "CMAKE_BAR_GENERATOR": "${setting:generator}",
+          "CMAKE_BAR_COMPILER": "${setting:compiler}",
+          "CMAKE_BAR_TOOLCHAIN_FILE": "${setting:toolchainFile}",
           "CMAKE_BAR_BUILD_DIR": "${setting:buildDir}",
           "CMAKE_BAR_TARGET": "${setting:target}",
-          "CMAKE_BAR_RUN_EXE": "${setting:runExe}"
+          "CMAKE_BAR_RUN_EXE": "${setting:runExe}",
+          "CMAKE_BAR_QT_DIR": "${setting:qtDir}",
+          "CMAKE_BAR_EXTRA_ARGS": "${setting:extraArgs}"
         },
+        "cwd": "${project:root}",
         "shell": false,
         "in": "terminal",
         "when": { "projectFiles": ["CMakeLists.txt"] }
@@ -174,60 +163,90 @@
         "id": "clean",
         "title": "清理",
         "command": "pwsh.exe",
-        "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${plugin:dir}/scripts/cmake-build.ps1", "-ProjectRoot", "${project:root}"],
-        "cwd": "${plugin:dir}",
+        "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${plugin:dir}/scripts/cmake-build.ps1", "-ProjectRoot", "${project:root}", "-Action", "clean"],
         "env": {
-          "CMAKE_BAR_ACTION": "clean",
-          "CMAKE_BAR_BUILD_TYPE": "${input:buildType}",
-          "CMAKE_BAR_BUILD_DIR": "${setting:buildDir}"
+          "CMAKE_BAR_BUILD_TYPE": "${setting:buildType}",
+          "CMAKE_BAR_GENERATOR": "${setting:generator}",
+          "CMAKE_BAR_COMPILER": "${setting:compiler}",
+          "CMAKE_BAR_TOOLCHAIN_FILE": "${setting:toolchainFile}",
+          "CMAKE_BAR_BUILD_DIR": "${setting:buildDir}",
+          "CMAKE_BAR_TARGET": "${setting:target}",
+          "CMAKE_BAR_RUN_EXE": "${setting:runExe}",
+          "CMAKE_BAR_QT_DIR": "${setting:qtDir}",
+          "CMAKE_BAR_EXTRA_ARGS": "${setting:extraArgs}"
         },
+        "cwd": "${project:root}",
         "shell": false,
-        "in": "background",
+        "in": "terminal",
         "problemPattern": "build",
+        "save": "all",
+        "when": { "projectFiles": ["CMakeLists.txt"] }
+      },
+      {
+        "id": "build-run",
+        "title": "构建运行",
+        "command": "pwsh.exe",
+        "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${plugin:dir}/scripts/cmake-build.ps1", "-ProjectRoot", "${project:root}", "-Action", "build-run"],
+        "env": {
+          "CMAKE_BAR_BUILD_TYPE": "${setting:buildType}",
+          "CMAKE_BAR_GENERATOR": "${setting:generator}",
+          "CMAKE_BAR_COMPILER": "${setting:compiler}",
+          "CMAKE_BAR_TOOLCHAIN_FILE": "${setting:toolchainFile}",
+          "CMAKE_BAR_BUILD_DIR": "${setting:buildDir}",
+          "CMAKE_BAR_TARGET": "${setting:target}",
+          "CMAKE_BAR_RUN_EXE": "${setting:runExe}",
+          "CMAKE_BAR_QT_DIR": "${setting:qtDir}",
+          "CMAKE_BAR_EXTRA_ARGS": "${setting:extraArgs}"
+        },
+        "cwd": "${project:root}",
+        "shell": false,
+        "in": "terminal",
+        "problemPattern": "build",
+        "save": "all",
         "when": { "projectFiles": ["CMakeLists.txt"] }
       },
       {
         "id": "configure",
         "title": "重新配置",
         "command": "pwsh.exe",
-        "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${plugin:dir}/scripts/cmake-build.ps1", "-ProjectRoot", "${project:root}"],
-        "cwd": "${plugin:dir}",
+        "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${plugin:dir}/scripts/cmake-build.ps1", "-ProjectRoot", "${project:root}", "-Action", "configure"],
         "env": {
-          "CMAKE_BAR_ACTION": "configure",
-          "CMAKE_BAR_BUILD_TYPE": "${input:buildType}",
-          "CMAKE_BAR_GENERATOR": "${input:generator}",
-          "CMAKE_BAR_COMPILER": "${input:compiler}",
-          "CMAKE_BAR_TOOLCHAIN_FILE": "${input:toolchainFile}",
+          "CMAKE_BAR_BUILD_TYPE": "${setting:buildType}",
+          "CMAKE_BAR_GENERATOR": "${setting:generator}",
+          "CMAKE_BAR_COMPILER": "${setting:compiler}",
+          "CMAKE_BAR_TOOLCHAIN_FILE": "${setting:toolchainFile}",
           "CMAKE_BAR_BUILD_DIR": "${setting:buildDir}",
           "CMAKE_BAR_TARGET": "${setting:target}",
+          "CMAKE_BAR_RUN_EXE": "${setting:runExe}",
           "CMAKE_BAR_QT_DIR": "${setting:qtDir}",
           "CMAKE_BAR_EXTRA_ARGS": "${setting:extraArgs}"
         },
+        "cwd": "${project:root}",
         "shell": false,
-        "in": "background",
+        "in": "terminal",
         "problemPattern": "build",
         "save": "all",
         "when": { "projectFiles": ["CMakeLists.txt"] }
       },
       {
         "id": "build",
-        "title": "构建",
+        "title": "仅构建",
         "command": "pwsh.exe",
-        "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${plugin:dir}/scripts/cmake-build.ps1", "-ProjectRoot", "${project:root}"],
-        "cwd": "${plugin:dir}",
+        "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${plugin:dir}/scripts/cmake-build.ps1", "-ProjectRoot", "${project:root}", "-Action", "build"],
         "env": {
-          "CMAKE_BAR_ACTION": "build",
-          "CMAKE_BAR_BUILD_TYPE": "${input:buildType}",
-          "CMAKE_BAR_GENERATOR": "${input:generator}",
-          "CMAKE_BAR_COMPILER": "${input:compiler}",
-          "CMAKE_BAR_TOOLCHAIN_FILE": "${input:toolchainFile}",
+          "CMAKE_BAR_BUILD_TYPE": "${setting:buildType}",
+          "CMAKE_BAR_GENERATOR": "${setting:generator}",
+          "CMAKE_BAR_COMPILER": "${setting:compiler}",
+          "CMAKE_BAR_TOOLCHAIN_FILE": "${setting:toolchainFile}",
           "CMAKE_BAR_BUILD_DIR": "${setting:buildDir}",
           "CMAKE_BAR_TARGET": "${setting:target}",
+          "CMAKE_BAR_RUN_EXE": "${setting:runExe}",
           "CMAKE_BAR_QT_DIR": "${setting:qtDir}",
           "CMAKE_BAR_EXTRA_ARGS": "${setting:extraArgs}"
         },
+        "cwd": "${project:root}",
         "shell": false,
-        "in": "background",
+        "in": "terminal",
         "problemPattern": "build",
         "save": "all",
         "when": { "projectFiles": ["CMakeLists.txt"] }
@@ -237,14 +256,14 @@
       {
         "command": "stop",
         "where": "toolbar",
-        "title": "结束运行",
+        "title": "结束",
         "icon": "winc:stop",
         "when": { "projectFiles": ["CMakeLists.txt"] }
       },
       {
-        "command": "run",
+        "command": "build-run",
         "where": "toolbar",
-        "title": "运行",
+        "title": "构建运行",
         "icon": "winc:run",
         "when": { "projectFiles": ["CMakeLists.txt"] }
       },
@@ -256,20 +275,12 @@
         "when": { "projectFiles": ["CMakeLists.txt"] }
       },
       {
-        "command": "configure",
+        "command": "settings",
         "where": "toolbar",
-        "title": "重新配置",
+        "title": "配置",
         "icon": "winc:configure",
-        "when": { "projectFiles": ["CMakeLists.txt"] }
-      },
-      {
-        "command": "build",
-        "where": "toolbar",
-        "title": "构建",
-        "icon": "winc:hammer",
         "when": { "projectFiles": ["CMakeLists.txt"] }
       }
     ]
   }
 }
-
