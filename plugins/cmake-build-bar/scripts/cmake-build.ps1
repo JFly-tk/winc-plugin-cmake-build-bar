@@ -1,11 +1,14 @@
-#requires -Version 7.0
+﻿#requires -Version 7.0
 <#
 .SYNOPSIS
-  Winc 插件「CMake 构建调试栏」的通用构建脚本（自动检测版）。
+  Winc 插件「CMake 构建调试栏」的 Windows 构建脚本（自动检测版，由 PowerShell 7 运行）。
+  Linux / macOS 使用同目录的 POSIX sh 脚本 cmake-build.sh。
 
 .DESCRIPTION
-  由 Winc 插件 jfly-tk.cmake-build-bar 调用。参数通过环境变量 CMAKE_BAR_* 传入，
-  也可通过命令行参数单独调试。传 -DryRun 只打印解析结果，不执行任何修改操作。
+  由 Winc 插件 jfly-tk.cmake-build-bar 在 Windows 上通过 pwsh.exe 调用；
+  Linux / macOS 调用同目录的 cmake-build.sh（sh），不依赖 PowerShell。
+  参数通过环境变量 CMAKE_BAR_* 传入，也可通过命令行参数单独调试。
+  传 -DryRun 只打印解析结果，不执行任何修改操作。
 
   动作（-Action / CMAKE_BAR_ACTION）：
     build      按需配置并编译目标（生成器/编译器/工具链不一致时自动清理 CMake 缓存）
@@ -13,16 +16,18 @@
     configure  清理构建目录的 CMake 缓存状态后重新配置
     clean      清理编译产物（cmake --build --target clean）
     run        启动已构建的可执行文件
-    stop       结束正在运行的可执行文件（仅限路径位于当前构建目录内的进程）
+    stop       结束正在运行的可执行文件（限路径位于当前构建目录内、或恰好为解析后的目标程序，如构建目录外的 runExe）
 
   自动检测规则：
     buildDir 为空或 auto  ：优先在 build、build/*、build-*、out/build/* 及顶层含 CMakeCache.txt 的目录中，
                            选择已有缓存里与本次生成器/编译器/构建类型最匹配的一个；无缓存则使用 <项目>/build。
-    generator 为 auto     ：优先沿用已选构建目录缓存中的生成器；新目录优先 Ninja，其次本机最新 VS，再次 NMake。
-    compiler 为 auto      ：优先沿用缓存编译器（含普通 clang / clang++）；新目录优先 MSVC（有 vcvars64 时），否则 Clang-CL，再否则 GCC / Clang。
+    generator 为 auto     ：优先沿用已选构建目录缓存中的生成器；新目录在 Windows 上优先 Ninja，其次本机最新 VS，
+                           再次 NMake；在 Linux / macOS 上优先 Ninja，否则 Unix Makefiles。
+    compiler 为 auto      ：优先沿用缓存编译器（含普通 clang / clang++）；Windows 新目录优先 MSVC（有 vcvars64 时），
+                           否则 Clang-CL，再否则 GCC / Clang；Linux 优先 GCC，其次 Clang；macOS 优先 Clang。
     toolchainFile 为空    ：若缓存中已有 CMAKE_TOOLCHAIN_FILE 则自动沿用。
     qtDir 为 auto         ：优先沿用缓存中的 Qt 根目录；若工程引用了 Qt 且未配置过，自动查找本机 Qt 套件；否则不传。
-    target 为空 / - / all ：构建全部目标；运行/结束时自动在构建目录下查找可执行文件。
+    target 为空 / - / all ：构建全部目标；运行/结束时自动在构建目录下查找可执行文件（Windows 为 *.exe，Unix 按可执行权限）。
 #>
 [CmdletBinding()]
 param(
@@ -44,6 +49,25 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+
+# 平台判断：优先采用 Winc 按 ${host:os} 传入的 CMAKE_BAR_HOST_OS；
+# 脱离 Winc 手动运行时使用 PowerShell 7 官方自动变量 $IsWindows / $IsLinux / $IsMacOS，不写死平台类型。
+# 本脚本在 Windows 上由 pwsh.exe 运行；Linux / macOS 走同目录的 cmake-build.sh（sh）。
+# 两者都无法识别平台（理论上不会出现）时直接终止，不猜测平台。
+$script:HostOs = if ($env:CMAKE_BAR_HOST_OS) { $env:CMAKE_BAR_HOST_OS.Trim().ToLowerInvariant() } else { '' }
+$script:PlatformLabel = switch ($script:HostOs) {
+  'windows' { 'Windows' }
+  'macos'   { 'macOS' }
+  'linux'   { 'Linux' }
+  default {
+    if ($IsWindows) { 'Windows' }
+    elseif ($IsMacOS) { 'macOS' }
+    elseif ($IsLinux) { 'Linux' }
+    else { throw '无法识别的运行平台：CMAKE_BAR_HOST_OS 与 $IsWindows / $IsLinux / $IsMacOS 均无法识别。' }
+  }
+}
+$script:IsWin = $script:PlatformLabel -eq 'Windows'
+$script:IsMac = $script:PlatformLabel -eq 'macOS'
 
 # MSBuild 的 FileTracker（Tracker.exe）在部分环境下（安全软件介入文件追踪）会让 VS 生成器的
 # try_compile 或 link 卡死不动；禁用文件跟踪后 MSBuild 可正常完成。
@@ -87,6 +111,7 @@ foreach ($paramName in @('Generator', 'Compiler', 'ToolchainFile', 'BuildDir', '
 # Visual Studio / 工具链发现
 # ============================================================
 function Get-VsWherePath {
+  if (-not $script:IsWin) { return $null }
   $p = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
   if (Test-Path -LiteralPath $p) { return $p }
   return $null
@@ -94,6 +119,7 @@ function Get-VsWherePath {
 
 function Get-VsInstances {
   if ($null -ne $script:VsInstancesCache) { return $script:VsInstancesCache }
+  if (-not $script:IsWin) { $script:VsInstancesCache = @(); return $script:VsInstancesCache }
   $vw = Get-VsWherePath
   if (-not $vw) { $script:VsInstancesCache = @(); return $script:VsInstancesCache }
   $json = & $vw -all -products * -format json -utf8 2>$null | Out-String
@@ -117,6 +143,7 @@ function Get-VsGeneratorNameForVersion([string]$VersionText) {
 }
 
 function Find-VcVars([string]$PreferredGenerator = '') {
+  if (-not $script:IsWin) { return $null }
   $instances = @(Get-VsInstances | Sort-Object { [version]($_.installationVersion -replace '[^\d.].*$', '') } -Descending)
   $wantMajor = Get-VsGeneratorMajor $PreferredGenerator
   if ($wantMajor -gt 0) {
@@ -149,6 +176,7 @@ function Find-VcVars([string]$PreferredGenerator = '') {
 }
 
 function Import-MsvcEnvironment([string]$PreferredGenerator = '') {
+  if (-not $script:IsWin) { Fail 'MSVC 环境（vcvars64）仅在 Windows 上可用。' }
   if ($env:VCVARS_ALL_DONE_FOR -eq $PreferredGenerator) { return }
   $vcvars = Find-VcVars $PreferredGenerator
   if (-not $vcvars) { Fail '未找到 vcvars64.bat，请安装 Visual Studio（含“使用 C++ 的桌面开发”工作负载）。' }
@@ -164,77 +192,153 @@ function Import-MsvcEnvironment([string]$PreferredGenerator = '') {
 }
 
 function Find-CMakeExe {
-  $inPath = Get-Command cmake.exe -ErrorAction SilentlyContinue
-  if ($inPath) { return $inPath.Source }
-  $cands = @()
-  foreach ($inst in (Get-VsInstances | Sort-Object { [version]($_.installationVersion -replace '[^\d.].*$', '') } -Descending)) {
-    if ($inst.installationPath) { $cands += (Join-Path $inst.installationPath 'Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe') }
+  foreach ($name in @($(if ($script:IsWin) { 'cmake.exe' } else { 'cmake' }))) {
+    $inPath = Get-Command $name -ErrorAction SilentlyContinue
+    if ($inPath) { return $inPath.Source }
   }
-  $cands += (Join-Path ${env:ProgramFiles} 'CMake\bin\cmake.exe')
-  $cands += 'C:\Qt\Tools\CMake_64\bin\cmake.exe'
-  foreach ($c in $cands) { if ($c -and (Test-Path -LiteralPath $c)) { return $c } }
+  $cands = @()
+  if ($script:IsWin) {
+    foreach ($inst in (Get-VsInstances | Sort-Object { [version]($_.installationVersion -replace '[^\d.].*$', '') } -Descending)) {
+      if ($inst.installationPath) { $cands += (Join-Path $inst.installationPath 'Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/cmake.exe') }
+    }
+    if (${env:ProgramFiles}) { $cands += (Join-Path ${env:ProgramFiles} 'CMake/bin/cmake.exe') }
+    $cands += 'C:\Qt\Tools\CMake_64\bin\cmake.exe'
+  } elseif ($script:IsMac) {
+    $cands += @('/opt/homebrew/bin/cmake', '/usr/local/bin/cmake', '/Applications/CMake.app/Contents/bin/cmake')
+  } else {
+    $cands += @('/usr/local/bin/cmake', '/usr/bin/cmake', '/snap/bin/cmake')
+  }
+  foreach ($c in $cands) { if ($c -and (Test-Path -LiteralPath $c -PathType Leaf)) { return $c } }
   return $null
 }
 
 function Find-NinjaExe {
-  $inPath = Get-Command ninja.exe -ErrorAction SilentlyContinue
-  if ($inPath) { return $inPath.Source }
-  $cands = @()
-  foreach ($inst in (Get-VsInstances | Sort-Object { [version]($_.installationVersion -replace '[^\d.].*$', '') } -Descending)) {
-    if ($inst.installationPath) { $cands += (Join-Path $inst.installationPath 'Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe') }
+  foreach ($name in @($(if ($script:IsWin) { 'ninja.exe' } else { 'ninja' }))) {
+    $inPath = Get-Command $name -ErrorAction SilentlyContinue
+    if ($inPath) { return $inPath.Source }
   }
-  $cands += 'C:\Qt\Tools\Ninja\ninja.exe'
-  $qtNinja = Get-ChildItem 'C:\Qt\Tools\Ninja*\ninja.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
-  if ($qtNinja) { $cands += $qtNinja.FullName }
-  foreach ($c in $cands) { if ($c -and (Test-Path -LiteralPath $c)) { return $c } }
+  $cands = @()
+  if ($script:IsWin) {
+    foreach ($inst in (Get-VsInstances | Sort-Object { [version]($_.installationVersion -replace '[^\d.].*$', '') } -Descending)) {
+      if ($inst.installationPath) { $cands += (Join-Path $inst.installationPath 'Common7/IDE/CommonExtensions/Microsoft/CMake/Ninja/ninja.exe') }
+    }
+    $cands += 'C:\Qt\Tools\Ninja\ninja.exe'
+    $qtNinja = Get-ChildItem 'C:\Qt\Tools\Ninja*\ninja.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($qtNinja) { $cands += $qtNinja.FullName }
+  } elseif ($script:IsMac) {
+    $cands += @('/opt/homebrew/bin/ninja', '/usr/local/bin/ninja')
+  } else {
+    $cands += @('/usr/local/bin/ninja', '/usr/bin/ninja')
+  }
+  foreach ($c in $cands) { if ($c -and (Test-Path -LiteralPath $c -PathType Leaf)) { return $c } }
   return $null
 }
 
-function Find-GccExe {
-  foreach ($name in @('gcc.exe', 'x86_64-w64-mingw32-gcc.exe')) {
-    $cmd = Get-Command $name -ErrorAction SilentlyContinue
-    if ($cmd) { return $cmd.Source }
+# 查找 GCC 工具链（gcc + g++），返回 @{ C = gcc 路径; Cxx = g++ 路径 } 或 $null
+function Find-GccPair {
+  if ($script:IsWin) {
+    foreach ($name in @('gcc.exe', 'x86_64-w64-mingw32-gcc.exe')) {
+      $cmd = Get-Command $name -ErrorAction SilentlyContinue
+      if ($cmd) {
+        $cxx = Join-Path (Split-Path -Parent $cmd.Source) 'g++.exe'
+        if (Test-Path -LiteralPath $cxx -PathType Leaf) { return @{ C = $cmd.Source; Cxx = $cxx } }
+      }
+    }
+    $qtGcc = Get-ChildItem 'C:\Qt\Tools\mingw*\bin\gcc.exe' -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
+    if ($qtGcc) {
+      $cxx = Join-Path $qtGcc.DirectoryName 'g++.exe'
+      if (Test-Path -LiteralPath $cxx -PathType Leaf) { return @{ C = $qtGcc.FullName; Cxx = $cxx } }
+    }
+    return $null
   }
-  $qtGcc = Get-ChildItem 'C:\Qt\Tools\mingw*\bin\gcc.exe' -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
-  if ($qtGcc) { return $qtGcc.FullName }
+  if ($script:IsMac) {
+    # macOS 的 /usr/bin/gcc、/usr/bin/g++ 是 Apple Clang 的别名；真正的 GCC 由 Homebrew 以 gcc-<版本> 安装
+    foreach ($dir in @('/opt/homebrew/bin', '/usr/local/bin')) {
+      if (-not (Test-Path -LiteralPath $dir -PathType Container)) { continue }
+      foreach ($g in @(Get-ChildItem -LiteralPath $dir -Filter 'gcc-*' -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^gcc-\d+$' } | Sort-Object Name -Descending)) {
+        $suffix = $g.Name -replace '^gcc-', ''
+        $cxx = Join-Path $dir "g++-$suffix"
+        if (Test-Path -LiteralPath $cxx -PathType Leaf) { return @{ C = $g.FullName; Cxx = $cxx } }
+      }
+    }
+    return $null
+  }
+  foreach ($cName in @('gcc', 'cc')) {
+    $c = Get-Command $cName -ErrorAction SilentlyContinue
+    if (-not $c) { continue }
+    $cxxName = if ($cName -eq 'gcc') { 'g++' } else { 'c++' }
+    $cxx = Join-Path (Split-Path -Parent $c.Source) $cxxName
+    if (Test-Path -LiteralPath $cxx -PathType Leaf) { return @{ C = $c.Source; Cxx = $cxx } }
+    $alt = Get-Command $cxxName -ErrorAction SilentlyContinue
+    if ($alt) { return @{ C = $c.Source; Cxx = $alt.Source } }
+  }
   return $null
+}
+
+# 查找 Clang 工具链（clang + clang++），返回 @{ C = clang 路径; Cxx = clang++ 路径（可能为 $null）} 或 $null
+function Find-ClangPair {
+  $cPath = $null
+  if ($script:IsWin) {
+    $cmd = Get-Command clang.exe -ErrorAction SilentlyContinue
+    if ($cmd) { $cPath = $cmd.Source }
+    if (-not $cPath) {
+      foreach ($inst in (Get-VsInstances | Sort-Object { [version]($_.installationVersion -replace '[^\d.].*$', '') } -Descending)) {
+        if (-not $inst.installationPath) { continue }
+        $p = Join-Path $inst.installationPath 'VC/Tools/Llvm/x64/bin/clang.exe'
+        if (Test-Path -LiteralPath $p -PathType Leaf) { $cPath = $p; break }
+      }
+    }
+    if (-not $cPath) {
+      foreach ($p in @(
+        $(if (${env:ProgramFiles}) { Join-Path ${env:ProgramFiles} 'LLVM/bin/clang.exe' }),
+        'C:\Program Files\LLVM\bin\clang.exe'
+      )) {
+        if ($p -and (Test-Path -LiteralPath $p -PathType Leaf)) { $cPath = $p; break }
+      }
+    }
+  } else {
+    $cmd = Get-Command clang -ErrorAction SilentlyContinue
+    if ($cmd) { $cPath = $cmd.Source }
+    if (-not $cPath) {
+      foreach ($p in @('/usr/bin/clang', '/usr/local/bin/clang', '/Library/Developer/CommandLineTools/usr/bin/clang')) {
+        if (Test-Path -LiteralPath $p -PathType Leaf) { $cPath = $p; break }
+      }
+    }
+  }
+  if (-not $cPath) { return $null }
+  $dir = Split-Path -Parent $cPath
+  $leaf = [IO.Path]::GetFileName($cPath)
+  $cxxLeaf = if ($script:IsWin) { 'clang++.exe' } else { $leaf -replace '^clang', 'clang++' }
+  $cxx = Join-Path $dir $cxxLeaf
+  if (-not (Test-Path -LiteralPath $cxx -PathType Leaf)) {
+    $alt = Get-Command $(if ($script:IsWin) { 'clang++.exe' } else { 'clang++' }) -ErrorAction SilentlyContinue
+    if ($alt) { $cxx = $alt.Source } else { return @{ C = $cPath; Cxx = $null } }
+  }
+  return @{ C = $cPath; Cxx = $cxx }
 }
 
 function Find-ClangClExe {
+  if (-not $script:IsWin) { return $null }
   $cmd = Get-Command clang-cl.exe -ErrorAction SilentlyContinue
   if ($cmd) { return $cmd.Source }
   foreach ($inst in (Get-VsInstances | Sort-Object { [version]($_.installationVersion -replace '[^\d.].*$', '') } -Descending)) {
     if (-not $inst.installationPath) { continue }
-    $p = Join-Path $inst.installationPath 'VC\Tools\Llvm\x64\bin\clang-cl.exe'
+    $p = Join-Path $inst.installationPath 'VC/Tools/Llvm/x64/bin/clang-cl.exe'
     if (Test-Path -LiteralPath $p) { return $p }
-  }
-  return $null
-}
-
-function Find-ClangExe {
-  $cmd = Get-Command clang.exe -ErrorAction SilentlyContinue
-  if ($cmd) { return $cmd.Source }
-  foreach ($inst in (Get-VsInstances | Sort-Object { [version]($_.installationVersion -replace '[^\d.].*$', '') } -Descending)) {
-    if (-not $inst.installationPath) { continue }
-    $p = Join-Path $inst.installationPath 'VC\Tools\Llvm\x64\bin\clang.exe'
-    if (Test-Path -LiteralPath $p) { return $p }
-  }
-  foreach ($p in @(
-    $(if (${env:ProgramFiles}) { Join-Path ${env:ProgramFiles} 'LLVM\bin\clang.exe' }),
-    'C:\Program Files\LLVM\bin\clang.exe'
-  )) {
-    if ($p -and (Test-Path -LiteralPath $p -PathType Leaf)) { return $p }
   }
   return $null
 }
 
 function Add-ToPath([string]$Dir) {
   if (-not $Dir) { return }
+  $sep = [string][IO.Path]::PathSeparator
   $cur = [Environment]::GetEnvironmentVariable('PATH', 'Process')
   if (-not $cur) { $cur = '' }
-  $parts = $cur -split ';'
+  $parts = @($cur -split [regex]::Escape($sep) | Where-Object { $_ })
   if ($parts -notcontains $Dir) {
-    [Environment]::SetEnvironmentVariable('PATH', ($Dir.TrimEnd('\') + ';' + $cur), 'Process')
+    $trimmed = $Dir.TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar)
+    if (-not $trimmed) { $trimmed = $Dir }
+    [Environment]::SetEnvironmentVariable('PATH', ($trimmed + $sep + $cur), 'Process')
   }
 }
 
@@ -258,14 +362,72 @@ function Get-CompilerFamily([string]$ExePath) {
   if ($name -like '*clang-cl*') { return 'clang-cl' }
   if ($name -match '^clang(\+\+)?(-\d+(\.\d+)*)?$') { return 'clang' }
   if ($name -eq 'cl') { return 'msvc' }
+  # macOS 的 /usr/bin/gcc、/usr/bin/g++、/usr/bin/cc、/usr/bin/c++ 实际是 Apple Clang 的别名
+  if ($script:IsMac -and $ExePath -match '^/usr/bin/' -and $name -match '^(gcc|g\+\+|cc|c\+\+)$') { return 'clang' }
   if ($name -match '^(gcc|g\+\+|cc|c\+\+)$' -or $name -like 'gcc*' -or $name -like 'g++*' -or $name -like '*-gcc*' -or $name -like '*-g++*') { return 'gcc' }
   return $name
 }
 
 function Normalize-PathKey([string]$PathValue) {
   if (-not $PathValue) { return '' }
-  $full = $PathValue -replace '/', '\'
-  try { return [IO.Path]::GetFullPath($full).TrimEnd('\').ToLowerInvariant() } catch { return $full.TrimEnd('\').ToLowerInvariant() }
+  $full = $PathValue
+  try { $full = [IO.Path]::GetFullPath($PathValue) } catch { }
+  if ($script:IsWin) {
+    return ($full -replace '/', '\').TrimEnd('\').ToLowerInvariant()
+  }
+  $trimmed = $full.TrimEnd('/')
+  if (-not $trimmed) { return '/' }
+  return $trimmed
+}
+
+# 返回用于比较的规范路径：Windows 下转小写并统一反斜杠；Unix 下解析符号链接（如 macOS 的 /tmp -> /private/tmp）
+function Get-CanonicalKey([string]$PathValue) {
+  if (-not $PathValue) { return '' }
+  $full = $PathValue
+  try { $full = [IO.Path]::GetFullPath($PathValue) } catch { }
+  if ($script:IsWin) { return ($full -replace '/', '\').TrimEnd('\').ToLowerInvariant() }
+  $trimmed = $full.TrimEnd('/')
+  if (-not $trimmed) { return '/' }
+  $dir = $trimmed
+  $leaf = ''
+  if (Test-Path -LiteralPath $trimmed -PathType Leaf) {
+    $leaf = Split-Path -Leaf $trimmed
+    $dir = Split-Path -Parent $trimmed
+  }
+  if ($dir -and (Test-Path -LiteralPath $dir -PathType Container)) {
+    try {
+      $real = @(& sh -c 'cd "$1" && pwd -P' sh $dir 2>$null)
+      if ($LASTEXITCODE -eq 0 -and $real.Count -and $real[0]) {
+        $realDir = [string]$real[0]
+        if ($leaf) { return (Join-Path $realDir $leaf).TrimEnd('/') }
+        return $realDir.TrimEnd('/')
+      }
+    } catch { }
+  }
+  return $trimmed
+}
+
+# 判断路径是否位于目录内（含子目录），Windows 忽略大小写，Unix 区分大小写
+function Test-PathWithin([string]$PathValue, [string]$DirValue) {
+  $p = Get-CanonicalKey $PathValue
+  $d = Get-CanonicalKey $DirValue
+  if (-not $p -or -not $d) { return $false }
+  if ($p -eq $d) { return $true }
+  $sep = [string][IO.Path]::DirectorySeparatorChar
+  return $p.StartsWith($d.TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar) + $sep)
+}
+
+# 判断文件是否可执行：Windows 上普通文件即可；Unix 上要求设置了执行权限位
+function Test-ExecutableFile([string]$PathValue) {
+  if (-not $PathValue) { return $false }
+  if (-not (Test-Path -LiteralPath $PathValue -PathType Leaf)) { return $false }
+  if ($script:IsWin) { return $true }
+  try {
+    $mode = [int][IO.File]::GetUnixFileMode($PathValue)
+    return (($mode -band 0x49) -ne 0)  # 0o111：任意执行位
+  } catch {
+    try { & sh -c 'test -x "$1"' sh $PathValue; return ($LASTEXITCODE -eq 0) } catch { return $true }
+  }
 }
 
 function Resolve-BuildDirectory {
@@ -273,14 +435,15 @@ function Resolve-BuildDirectory {
   if (-not (Test-AutoValue $BuildDir)) {
     $abs = if ([IO.Path]::IsPathRooted($BuildDir)) { [IO.Path]::GetFullPath($BuildDir) } else { [IO.Path]::GetFullPath((Join-Path $root $BuildDir)) }
     $key = (Normalize-PathKey $abs)
-    if ($key -eq (Normalize-PathKey $root) -or $key -eq ([IO.Path]::GetPathRoot($abs).TrimEnd('\').ToLowerInvariant())) {
+    if ($key -eq (Normalize-PathKey $root) -or $key -eq (Normalize-PathKey ([IO.Path]::GetPathRoot($abs)))) {
       Fail "构建目录不能设为项目根目录或磁盘根目录（避免误清理源码）：$abs"
     }
     return $abs
   }
 
   # 自动模式：收集常见位置的 CMakeCache.txt，按与本次选择的匹配程度排序
-  $candidateDirs = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+  $comparer = if ($script:IsWin) { [StringComparer]::OrdinalIgnoreCase } else { [StringComparer]::Ordinal }
+  $candidateDirs = [System.Collections.Generic.HashSet[string]]::new($comparer)
   foreach ($dir in @(Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue)) {
     $leaf = $dir.Name.ToLowerInvariant()
     if ($leaf -like 'build*' -or $leaf -eq 'out') {
@@ -327,17 +490,39 @@ function Resolve-BuildDirectory {
 
 function Test-GeneratorCompilerMatch([string]$Gen, [string]$Comp) {
   if (-not $Comp -or $Comp -eq 'auto') { return $true }
-  if ($Gen -like 'Visual Studio*') { return $Comp -eq 'msvc' }
+  $supported = if ($script:IsWin) { @('msvc', 'clang-cl', 'gcc', 'clang') } else { @('gcc', 'clang') }
+  if ($Comp -notin $supported) { return $false }
+  if ($script:IsWin) {
+    if ($Gen -like 'Visual Studio*' -or $Gen -eq 'NMake Makefiles') { return $Comp -eq 'msvc' }
+    if ($Gen -eq 'MinGW Makefiles') { return $Comp -in @('gcc', 'clang') }
+    if ($Gen -eq 'Xcode') { return $false }
+  } else {
+    if ($Gen -like 'Visual Studio*' -or $Gen -in @('NMake Makefiles', 'MinGW Makefiles')) { return $false }
+    if ($Gen -eq 'Xcode') { return ($script:IsMac -and $Comp -in @('gcc', 'clang')) }
+  }
   if ($Comp -eq 'gcc') { return $Gen -in @('Ninja', 'Ninja Multi-Config', 'MinGW Makefiles', 'Unix Makefiles') }
   if ($Comp -eq 'clang-cl') { return $Gen -in @('Ninja', 'Ninja Multi-Config', 'Unix Makefiles') }
-  if ($Comp -eq 'clang') { return $Gen -in @('Ninja', 'Ninja Multi-Config', 'MinGW Makefiles', 'Unix Makefiles') }
+  if ($Comp -eq 'clang') { return $Gen -in @('Ninja', 'Ninja Multi-Config', 'MinGW Makefiles', 'Unix Makefiles', 'Xcode') }
   return $true
 }
 
 function Resolve-GeneratorAndCompiler {
+  # 显式指定的编译器须适用于当前系统（msvc / clang-cl 仅 Windows）
+  if (-not (Test-AutoValue $script:Compiler) -and -not $script:IsWin) {
+    if ($script:Compiler -in @('msvc', 'clang-cl')) {
+      Fail "编译器「$($script:Compiler)」仅支持 Windows；$($script:PlatformLabel) 可选：gcc / clang（或 auto）"
+    }
+  }
+
   $cache = Read-CMakeCache (Join-Path $buildDirAbs 'CMakeCache.txt')
   $cachedGen = $cache['CMAKE_GENERATOR']
-  $cachedFamily = Get-CompilerFamily $(if ($cache['CMAKE_CXX_COMPILER']) { $cache['CMAKE_CXX_COMPILER'] } else { $cache['CMAKE_C_COMPILER'] })
+  $cachedCompRaw = $(if ($cache['CMAKE_CXX_COMPILER']) { $cache['CMAKE_CXX_COMPILER'] } else { $cache['CMAKE_C_COMPILER'] })
+  $cachedFamily = Get-CompilerFamily $cachedCompRaw
+  # 缓存指向的编译器文件已不存在（如工具链被卸载）时视为缓存失效，按无缓存处理重新检测编译器
+  if ($cachedFamily -and $cachedCompRaw -and -not (Test-Path -LiteralPath $cachedCompRaw -PathType Leaf)) {
+    Write-Detail "缓存编译器 $cachedCompRaw 已不存在，忽略缓存编译器并重新检测"
+    $cachedFamily = $null
+  }
 
   # 缓存生成器若与显式指定的编译器不兼容（例如显式选 gcc 但缓存是 VS 生成器），不沿用该生成器
   $explicitComp = if (Test-AutoValue $script:Compiler) { '' } else { $script:Compiler }
@@ -348,7 +533,9 @@ function Resolve-GeneratorAndCompiler {
     } else {
       if ($cachedGen) { Write-Detail "缓存生成器 $cachedGen 与指定编译器 $explicitComp 不匹配，改用兼容的生成器" }
       $hasNinja = [bool](Find-NinjaExe)
-      if ($script:Compiler -eq 'gcc') {
+      if (-not $script:IsWin) {
+        $script:Generator = if ($hasNinja) { 'Ninja' } else { 'Unix Makefiles' }
+      } elseif ($script:Compiler -eq 'gcc') {
         if ($hasNinja) { $script:Generator = 'Ninja' } else { $script:Generator = 'MinGW Makefiles' }
       } elseif ($script:Compiler -eq 'clang-cl') {
         $script:Generator = 'Ninja'
@@ -357,7 +544,7 @@ function Resolve-GeneratorAndCompiler {
       } else {
         $vsName = $null
         foreach ($inst in (Get-VsInstances | Sort-Object { [version]($_.installationVersion -replace '[^\d.].*$', '') } -Descending)) {
-          if ($inst.installationPath -and (Test-Path -LiteralPath (Join-Path $inst.installationPath 'VC\Auxiliary\Build\vcvars64.bat'))) {
+          if ($inst.installationPath -and (Test-Path -LiteralPath (Join-Path $inst.installationPath 'VC/Auxiliary/Build/vcvars64.bat'))) {
             $vsName = Get-VsGeneratorNameForVersion $inst.installationVersion
             if ($vsName) { break }
           }
@@ -374,17 +561,25 @@ function Resolve-GeneratorAndCompiler {
     if ($cachedFamily -in @('msvc', 'clang-cl', 'gcc', 'clang') -and (Test-GeneratorCompilerMatch $script:Generator $cachedFamily)) {
       $script:Compiler = $cachedFamily
       Write-Detail "自动沿用缓存编译器：$($script:Compiler)"
+    } elseif (-not $script:IsWin) {
+      # macOS 默认 Apple Clang，Linux 优先 GCC，其次 Clang
+      if ($script:IsMac) {
+        if (Find-ClangPair) { $script:Compiler = 'clang' } elseif (Find-GccPair) { $script:Compiler = 'gcc' } else { $script:Compiler = 'clang' }
+      } else {
+        if (Find-GccPair) { $script:Compiler = 'gcc' } elseif (Find-ClangPair) { $script:Compiler = 'clang' } else { $script:Compiler = 'gcc' }
+      }
+      Write-Detail "根据当前系统自动选择编译器：$($script:Compiler)"
     } elseif ($script:Generator -like 'Visual Studio*' -or $script:Generator -eq 'NMake Makefiles') {
       $script:Compiler = 'msvc'
       Write-Detail "根据生成器自动选择编译器：$($script:Compiler)"
     } elseif ($script:Generator -eq 'MinGW Makefiles') {
-      $script:Compiler = if (Find-GccExe) { 'gcc' } else { 'msvc' }
+      $script:Compiler = if (Find-GccPair) { 'gcc' } else { 'msvc' }
       Write-Detail "根据生成器自动选择编译器：$($script:Compiler)"
     } else {
       if (Find-VcVars $script:Generator) { $script:Compiler = 'msvc' }
       elseif (Find-ClangClExe) { $script:Compiler = 'clang-cl' }
-      elseif (Find-GccExe) { $script:Compiler = 'gcc' }
-      elseif (Find-ClangExe) { $script:Compiler = 'clang' }
+      elseif (Find-GccPair) { $script:Compiler = 'gcc' }
+      elseif (Find-ClangPair) { $script:Compiler = 'clang' }
       else { $script:Compiler = 'msvc' }
       Write-Detail "自动选择编译器：$($script:Compiler)"
     }
@@ -407,7 +602,7 @@ function Resolve-QtDir {
     if ($dirVal -and (Test-Path -LiteralPath $dirVal -PathType Container)) {
       # .../<kit>/lib/cmake/Qt5 -> <kit>
       $kitRoot = (Get-Item -LiteralPath $dirVal).Parent.Parent.Parent.FullName
-      if (Test-Path -LiteralPath (Join-Path $kitRoot 'lib\cmake') -PathType Container) {
+      if (Test-Path -LiteralPath (Join-Path $kitRoot 'lib/cmake') -PathType Container) {
         Write-Detail "自动沿用缓存 Qt 路径：$kitRoot"
         return $kitRoot
       }
@@ -416,7 +611,7 @@ function Resolve-QtDir {
   if ($cache['CMAKE_PREFIX_PATH']) {
     foreach ($p in ($cache['CMAKE_PREFIX_PATH'] -split ';')) {
       $pClean = $p.Trim()
-      if ($pClean -match 'Qt' -and (Test-Path -LiteralPath (Join-Path $pClean 'lib\cmake') -PathType Container)) {
+      if ($pClean -match 'Qt' -and (Test-Path -LiteralPath (Join-Path $pClean 'lib/cmake') -PathType Container)) {
         Write-Detail "自动沿用缓存前缀路径中的 Qt：$pClean"
         return $pClean
       }
@@ -437,17 +632,56 @@ function Resolve-QtDir {
   }
   if (-not $usesQt) { return '' }
 
-  $qtRoots = @($env:QTDIR, 'C:\Qt', 'D:\Qt', 'C:\tools\Qt') | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Container) }
+  $qtRoots = @()
+  if ($script:IsWin) {
+    $qtRoots += @($env:QTDIR, 'C:\Qt', 'D:\Qt', 'C:\tools\Qt')
+  } elseif ($script:IsMac) {
+    $qtRoots += @($env:QTDIR, (Join-Path $HOME 'Qt'), '/opt/Qt', '/Applications/Qt',
+      '/opt/homebrew/opt/qt', '/opt/homebrew/opt/qt@5', '/opt/homebrew/opt/qt@6',
+      '/usr/local/opt/qt', '/usr/local/opt/qt@5', '/usr/local/opt/qt@6')
+  } else {
+    $qtRoots += @($env:QTDIR, (Join-Path $HOME 'Qt'), '/opt/Qt', '/usr/local/Qt')
+  }
+  $qtRoots = @($qtRoots | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Container) } | Select-Object -Unique)
+
+  # 按系统与编译器选择套件目录命名规则
+  $kitPatterns = if ($script:IsWin) {
+    if ($Compiler -eq 'gcc') { @('mingw*') }
+    elseif ($Compiler -eq 'clang-cl') { @('msvc*', 'clang*') }
+    else { @('msvc*') }
+  } elseif ($script:IsMac) {
+    @('macos*')
+  } elseif ($Compiler -eq 'clang') {
+    @('clang_64', 'clang*', 'linux-clang*', 'gcc_64', 'gcc*')
+  } else {
+    @('gcc_64', 'gcc*', 'linux-g++*', 'clang_64', 'clang*')
+  }
+
+  $isQtPrefix = {
+    param([string]$d)
+    return ((Test-Path -LiteralPath (Join-Path $d 'lib/cmake/Qt5') -PathType Container) -or
+            (Test-Path -LiteralPath (Join-Path $d 'lib/cmake/Qt6') -PathType Container))
+  }
   $kits = @()
   foreach ($qr in $qtRoots) {
-    $direct = Get-ChildItem -LiteralPath $qr -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -like 'msvc*' -or $_.Name -like 'mingw*' } | ForEach-Object { $_.FullName }
-    $nested = Get-ChildItem -LiteralPath $qr -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^\d' } | ForEach-Object {
-      Get-ChildItem -LiteralPath $_.FullName -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -like 'msvc*' -or $_.Name -like 'mingw*' } | ForEach-Object { $_.FullName }
+    # Homebrew / 系统包：根目录本身即为 Qt 前缀
+    if ((& $isQtPrefix $qr) -and ((Split-Path -Leaf $qr) -match '^qt')) { $kits += $qr; continue }
+    foreach ($child in @(Get-ChildItem -LiteralPath $qr -Directory -ErrorAction SilentlyContinue)) {
+      if (& $isQtPrefix $child.FullName) {
+        $kits += $child.FullName
+      } elseif ($child.Name -match '^\d') {
+        foreach ($sub in @(Get-ChildItem -LiteralPath $child.FullName -Directory -ErrorAction SilentlyContinue)) {
+          if (& $isQtPrefix $sub.FullName) { $kits += $sub.FullName }
+        }
+      }
     }
-    $kits += @($direct) + @($nested)
   }
-  $kitPattern = if ($Compiler -eq 'gcc') { 'mingw' } else { 'msvc' }
-  $kit = $kits | Where-Object { (Split-Path -Leaf $_) -like "$kitPattern*" -and (Test-Path -LiteralPath (Join-Path $_ 'lib\cmake') -PathType Container) } | Sort-Object -Descending | Select-Object -First 1
+
+  $kit = $kits | Where-Object {
+    $leaf = Split-Path -Leaf $_
+    foreach ($pat in $kitPatterns) { if ($leaf -like $pat) { return $true } }
+    return $false
+  } | Sort-Object -Descending | Select-Object -First 1
   if ($kit) {
     Write-Detail "自动检测到本机 Qt 套件：$kit"
     return $kit
@@ -460,15 +694,25 @@ function Resolve-QtDir {
 # 构建工具准备与校验
 # ============================================================
 function Prepare-BuildTools {
-  $script:IsVsGenerator = $Generator -like 'Visual Studio*'
-  $script:IsMultiConfig = $script:IsVsGenerator -or $Generator -like '*Multi-Config*'
+  $script:IsVsGenerator = ($script:IsWin -and $Generator -like 'Visual Studio*')
+  $script:IsMultiConfig = $script:IsVsGenerator -or ($Generator -like '*Multi-Config*') -or ($Generator -eq 'Xcode')
 
-  $validCompilers = @('msvc', 'clang-cl', 'gcc', 'clang')
+  $validCompilers = if ($script:IsWin) { @('msvc', 'clang-cl', 'gcc', 'clang') } else { @('gcc', 'clang') }
   if ($Compiler -notin $validCompilers) {
+    if (-not $script:IsWin) {
+      Fail "当前系统（$($script:PlatformLabel)）不支持编译器「$Compiler」，可选：$($validCompilers -join ' / ')（或 auto）；msvc / clang-cl 仅适用于 Windows。"
+    }
     Fail "不支持的编译器「$Compiler」，可选：$($validCompilers -join ' / ')（或 auto）"
   }
   if ($BuildType -notin @('Debug', 'RelWithDebInfo', 'Release', 'MinSizeRel')) {
     Fail "不支持的构建类型「$BuildType」，可选：Debug / RelWithDebInfo / Release / MinSizeRel"
+  }
+  if (-not $script:IsWin) {
+    $validGenerators = @('Ninja', 'Ninja Multi-Config', 'Unix Makefiles')
+    if ($script:IsMac) { $validGenerators += 'Xcode' }
+    if ($Generator -notin $validGenerators) {
+      Fail "当前系统（$($script:PlatformLabel)）不支持生成器「$Generator」，可选：$($validGenerators -join ' / ')；Visual Studio / NMake / MinGW 生成器仅适用于 Windows。"
+    }
   }
   if ($script:IsVsGenerator) {
     $wantMajor = Get-VsGeneratorMajor $Generator
@@ -476,7 +720,7 @@ function Prepare-BuildTools {
       $hasMatchingVs = $false
       foreach ($inst in Get-VsInstances) {
         if ($inst.installationVersion -and [int](($inst.installationVersion -split '\.')[0]) -eq $wantMajor -and
-            (Test-Path -LiteralPath (Join-Path $inst.installationPath 'MSBuild\Current\Bin\MSBuild.exe'))) {
+            (Test-Path -LiteralPath (Join-Path $inst.installationPath 'MSBuild/Current/Bin/MSBuild.exe'))) {
           $hasMatchingVs = $true; break
         }
       }
@@ -485,14 +729,17 @@ function Prepare-BuildTools {
   }
   if (-not (Test-GeneratorCompilerMatch $Generator $Compiler)) {
     if ($script:IsVsGenerator) { Fail "生成器「$Generator」使用 MSVC 工具链；使用 $Compiler 请改选 Ninja 或 Ninja Multi-Config 生成器。" }
-    if ($Compiler -eq 'gcc') { Fail "GCC（MinGW）请配合 Ninja 或 MinGW Makefiles 生成器（当前为「$Generator」）。" }
+    if ($Compiler -eq 'gcc') { Fail "GCC 请配合 Ninja、Unix Makefiles 或 MinGW Makefiles 生成器（当前为「$Generator」）。" }
     if ($Compiler -eq 'clang-cl') { Fail "Clang-CL 请配合 Ninja 生成器使用（当前为「$Generator」）。" }
-    if ($Compiler -eq 'clang') { Fail "Clang 请配合 Ninja、Ninja Multi-Config 或 MinGW Makefiles 生成器（当前为「$Generator」）。" }
+    if ($Compiler -eq 'clang') { Fail "Clang 请配合 Ninja、Ninja Multi-Config、Unix Makefiles 或 Xcode 生成器（当前为「$Generator」）。" }
+  }
+  if ($Generator -eq 'Xcode' -and -not (Get-Command xcodebuild -ErrorAction SilentlyContinue)) {
+    Fail 'Xcode 生成器需要完整安装 Xcode（未找到 xcodebuild）。'
   }
 
-  if ($Compiler -in @('msvc', 'clang-cl') -or (($Generator -in @('NMake Makefiles', 'Ninja Multi-Config')) -and $Compiler -notin @('gcc', 'clang'))) {
+  if ($script:IsWin -and ($Compiler -in @('msvc', 'clang-cl') -or (($Generator -in @('NMake Makefiles', 'Ninja Multi-Config')) -and $Compiler -notin @('gcc', 'clang')))) {
     Import-MsvcEnvironment $(if ($script:IsVsGenerator) { $Generator } else { '' })
-  } elseif ($Compiler -eq 'clang') {
+  } elseif ($script:IsWin -and $Compiler -eq 'clang') {
     # 普通 Clang 在 Windows 上通常也使用 MSVC 兼容目标，若本机有 VS 则加载其 SDK/链接环境；没有也不强求
     $preferred = if ($script:IsVsGenerator) { $Generator } else { '' }
     if (Find-VcVars $preferred) { Import-MsvcEnvironment $preferred }
@@ -512,33 +759,29 @@ function Prepare-BuildTools {
     $script:CCompilerPath = $clang
     $script:CxxCompilerPath = $clang
   } elseif ($Compiler -eq 'clang') {
-    $clang = Find-ClangExe
-    if (-not $clang) { Fail '未找到 clang.exe，请安装 LLVM 并将 clang.exe / clang++.exe 加入 PATH。' }
-    $clangDir = Split-Path -Parent $clang
-    $clangxx = Join-Path $clangDir 'clang++.exe'
-    if (-not (Test-Path -LiteralPath $clangxx -PathType Leaf)) {
-      $cmd = Get-Command clang++.exe -ErrorAction SilentlyContinue
-      if ($cmd) { $clangxx = $cmd.Source } else { Fail "找到 clang 但未找到配套 clang++：$clangxx" }
-    }
-    Add-ToPath $clangDir
-    Add-ToPath (Split-Path -Parent $clangxx)
-    Write-Detail "Clang：$clang"
-    $script:CCompilerPath = $clang
-    $script:CxxCompilerPath = $clangxx
+    $pair = Find-ClangPair
+    if (-not $pair) { Fail '未找到 clang，请安装 Clang / LLVM 并加入 PATH（macOS：xcode-select --install；Linux：安装 clang）。' }
+    if (-not $pair.Cxx) { Fail "找到 clang 但未找到配套 clang++：$($pair.C)" }
+    Add-ToPath (Split-Path -Parent $pair.C)
+    Add-ToPath (Split-Path -Parent $pair.Cxx)
+    Write-Detail "Clang：$($pair.C)"
+    $script:CCompilerPath = $pair.C
+    $script:CxxCompilerPath = $pair.Cxx
   } elseif ($Compiler -eq 'gcc') {
-    $gcc = Find-GccExe
-    if (-not $gcc) { Fail '未找到 gcc，请安装 MinGW-w64 并加入 PATH（或在 Qt Tools 下安装 MinGW）。' }
-    $gppDir = Split-Path -Parent $gcc
-    $gpp = Join-Path $gppDir 'g++.exe'
-    if (-not (Test-Path -LiteralPath $gpp -PathType Leaf)) { Fail "找到 gcc 但未找到配套 g++：$gpp" }
-    Add-ToPath $gppDir
-    Write-Detail "GCC：$gcc"
-    $script:CCompilerPath = $gcc
-    $script:CxxCompilerPath = $gpp
+    $pair = Find-GccPair
+    if (-not $pair) {
+      if ($script:IsMac) { Fail '未找到 gcc / g++，请安装 GCC（如 brew install gcc）并加入 PATH；macOS 默认可用 clang。' }
+      Fail '未找到 gcc，请安装 GCC（Linux 可安装 gcc / build-essential；Windows 可安装 MinGW-w64）并加入 PATH。'
+    }
+    Add-ToPath (Split-Path -Parent $pair.C)
+    Add-ToPath (Split-Path -Parent $pair.Cxx)
+    Write-Detail "GCC：$($pair.C)"
+    $script:CCompilerPath = $pair.C
+    $script:CxxCompilerPath = $pair.Cxx
   }
 
   $script:CmakeExe = Find-CMakeExe
-  if (-not $script:CmakeExe) { Fail '未找到 cmake.exe，请安装 CMake 或 Visual Studio 的 CMake 组件并加入 PATH。' }
+  if (-not $script:CmakeExe) { Fail '未找到 cmake，请安装 CMake 并加入 PATH。' }
   Add-ToPath (Split-Path -Parent $script:CmakeExe)
   Write-Detail "CMake：$($script:CmakeExe)"
 
@@ -546,11 +789,11 @@ function Prepare-BuildTools {
   $script:MinGwMakeExe = $null
   if ($Generator -like 'Ninja*') {
     $script:NinjaExe = Find-NinjaExe
-    if (-not $script:NinjaExe) { Fail '未找到 ninja.exe，请安装 Ninja（或 Visual Studio 的 CMake/Ninja 组件）并加入 PATH。' }
+    if (-not $script:NinjaExe) { Fail '未找到 ninja，请安装 Ninja（或 Visual Studio 的 CMake/Ninja 组件）并加入 PATH。' }
     Add-ToPath (Split-Path -Parent $script:NinjaExe)
     Write-Detail "Ninja：$($script:NinjaExe)"
   }
-  if ($Generator -eq 'MinGW Makefiles' -and $script:CCompilerPath) {
+  if ($Generator -eq 'MinGW Makefiles' -and $script:IsWin -and $script:CCompilerPath) {
     $make = Join-Path (Split-Path -Parent $script:CCompilerPath) 'mingw32-make.exe'
     if (Test-Path -LiteralPath $make -PathType Leaf) {
       $script:MinGwMakeExe = $make
@@ -559,7 +802,10 @@ function Prepare-BuildTools {
       Fail '未找到 mingw32-make.exe，请确认 MinGW-w64 安装完整。'
     }
   }
-  if ($Generator -eq 'NMake Makefiles' -and -not (Get-Command nmake.exe -ErrorAction SilentlyContinue)) {
+  if ($Generator -eq 'Unix Makefiles' -and -not $script:IsWin -and -not (Get-Command make -ErrorAction SilentlyContinue)) {
+    Fail '未找到 make，请安装构建工具（Linux：安装 make / build-essential；macOS：运行 xcode-select --install）。'
+  }
+  if ($script:IsWin -and $Generator -eq 'NMake Makefiles' -and -not (Get-Command nmake.exe -ErrorAction SilentlyContinue)) {
     Fail '未找到 nmake.exe，请确认 Visual Studio 的 C++ 工具链已正确安装。'
   }
 }
@@ -600,8 +846,15 @@ function Reset-CMakeState {
       $script:ResetCount++
     }
   }
+  # Xcode 生成器的工程文件（macOS）
+  foreach ($pat in @('*.xcodeproj', '*.xcworkspace')) {
+    Get-ChildItem -LiteralPath $buildDirAbs -Directory -Filter $pat -ErrorAction SilentlyContinue | ForEach-Object {
+      Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+      $script:ResetCount++
+    }
+  }
 
-  $dirNames = @('CMakeFiles', '.cmake', 'Debug', 'Release', 'RelWithDebInfo', 'MinSizeRel')
+  $dirNames = @('CMakeFiles', '.cmake', 'CMakeScripts', 'Debug', 'Release', 'RelWithDebInfo', 'MinSizeRel')
   if ($TargetName -and $TargetName -notin @('-', 'all')) {
     $dirNames += @("$TargetName.dir", "${TargetName}_autogen")
   }
@@ -633,8 +886,8 @@ function Invoke-DoConfigure {
   if ($script:IsVsGenerator) {
     $arch = if ($cache['CMAKE_GENERATOR_PLATFORM']) { $cache['CMAKE_GENERATOR_PLATFORM'] } else { 'x64' }
     if (-not $hasArchInExtra) { $cmakeArgs += @('-A', $arch) }
-  } elseif ($Generator -eq 'Ninja Multi-Config') {
-    # Ninja Multi-Config 不需要 -DCMAKE_BUILD_TYPE，构建时通过 --config 指定
+  } elseif ($Generator -like '*Multi-Config*' -or $Generator -eq 'Xcode') {
+    # 多配置生成器不需要 -DCMAKE_BUILD_TYPE，构建时通过 --config 指定
   } else {
     $cmakeArgs += "-DCMAKE_BUILD_TYPE=$BuildType"
   }
@@ -659,7 +912,7 @@ function Invoke-DoConfigure {
   if ($resolvedQt) {
     $qt = ($resolvedQt.TrimEnd('/', '\')) -replace '\\', '/'
     $cmakeArgs += "-DCMAKE_PREFIX_PATH=$qt"
-    if (Test-Path -LiteralPath (Join-Path $resolvedQt 'lib\cmake\Qt5') -PathType Container) {
+    if (Test-Path -LiteralPath (Join-Path $resolvedQt 'lib/cmake/Qt5') -PathType Container) {
       $cmakeArgs += "-DQT_DIR=$qt/lib/cmake/Qt5"
     }
   }
@@ -715,9 +968,14 @@ function Test-ToolchainChanged([hashtable]$Cache) {
   if ($Cache['CMAKE_GENERATOR'] -and $Cache['CMAKE_GENERATOR'] -ne $Generator) {
     $reasons += "生成器由「$($Cache['CMAKE_GENERATOR'])」变为「$Generator」"
   }
-  $cachedFamily = Get-CompilerFamily $(if ($Cache['CMAKE_CXX_COMPILER']) { $Cache['CMAKE_CXX_COMPILER'] } else { $Cache['CMAKE_C_COMPILER'] })
+  $cachedCompRaw = $(if ($Cache['CMAKE_CXX_COMPILER']) { $Cache['CMAKE_CXX_COMPILER'] } else { $Cache['CMAKE_C_COMPILER'] })
+  $cachedFamily = Get-CompilerFamily $cachedCompRaw
   if ($cachedFamily -and $cachedFamily -ne $Compiler) {
     $reasons += "编译器由「$cachedFamily」变为「$Compiler」"
+  }
+  # 缓存指向的编译器文件已不存在（如工具链被卸载）：即使编译器类别未变也要重配
+  if ($cachedCompRaw -and -not (Test-Path -LiteralPath $cachedCompRaw -PathType Leaf)) {
+    $reasons += "缓存编译器 $cachedCompRaw 已不存在"
   }
   $cachedTf = Normalize-PathKey $Cache['CMAKE_TOOLCHAIN_FILE']
   $wantTf = ''
@@ -770,10 +1028,10 @@ function Invoke-CleanAction {
     return
   }
   $cache = Read-CMakeCache $cacheFile
-  if ($cache['CMAKE_GENERATOR'] -eq 'NMake Makefiles') { Import-MsvcEnvironment }
+  if ($script:IsWin -and $cache['CMAKE_GENERATOR'] -eq 'NMake Makefiles') { Import-MsvcEnvironment }
 
   $script:CmakeExe = Find-CMakeExe
-  if (-not $script:CmakeExe) { Fail '未找到 cmake.exe。' }
+  if (-not $script:CmakeExe) { Fail '未找到 cmake，请安装 CMake 并加入 PATH。' }
   Add-ToPath (Split-Path -Parent $script:CmakeExe)
 
   $cleanArgs = @('--build', $buildDirAbs, '--config', $BuildType, '--target', 'clean')
@@ -791,11 +1049,19 @@ function Invoke-CleanAction {
 function Get-ExeSearchDirs {
   $dirs = @(
     (Join-Path $buildDirAbs $BuildType),
-    (Join-Path $buildDirAbs "bin\$BuildType"),
+    (Join-Path $buildDirAbs "bin/$BuildType"),
     (Join-Path $buildDirAbs 'bin'),
     $buildDirAbs
   )
   return $dirs
+}
+
+function Get-ExecutableFileName([string]$BaseName) {
+  if ($script:IsWin) {
+    if ($BaseName.ToLowerInvariant().EndsWith('.exe')) { return $BaseName }
+    return "$BaseName.exe"
+  }
+  return $BaseName
 }
 
 function Resolve-TargetExe([switch]$AllowMissing) {
@@ -818,46 +1084,55 @@ function Resolve-TargetExe([switch]$AllowMissing) {
 
   # 2. 按目标名查找（支持多级子目录）
   if ($TargetName -and $TargetName -notin @('-', 'all')) {
-    $exeName = if ($TargetName.ToLowerInvariant().EndsWith('.exe')) { $TargetName } else { "$TargetName.exe" }
+    $exeName = Get-ExecutableFileName $TargetName
     foreach ($d in (Get-ExeSearchDirs)) {
       $p = Join-Path $d $exeName
-      if (Test-Path -LiteralPath $p -PathType Leaf) { return (Resolve-Path -LiteralPath $p).Path }
+      if (Test-ExecutableFile $p) { return (Resolve-Path -LiteralPath $p).Path }
     }
     if (Test-Path -LiteralPath $buildDirAbs -PathType Container) {
-      $deep = @(Get-ChildItem -LiteralPath $buildDirAbs -Filter $exeName -File -Recurse -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1)
+      $deep = @(Get-ChildItem -LiteralPath $buildDirAbs -Filter $exeName -File -Recurse -ErrorAction SilentlyContinue | Where-Object { Test-ExecutableFile $_.FullName } | Sort-Object LastWriteTime -Descending | Select-Object -First 1)
       if ($deep.Count) { return $deep[0].FullName }
     }
     if ($AllowMissing) { return (Join-Path (Join-Path $buildDirAbs $BuildType) $exeName) }
     Fail "未在构建目录下找到「$exeName」（构建目录：$buildDirAbs，构建类型：$BuildType）。请先构建，或在设置 target / runExe 中指定。"
   }
 
-  # 3. 自动探测构建目录下的 exe：优先当前构建类型目录、项目名同名，其次最新修改
+  # 3. 自动探测构建目录下的可执行文件：优先与项目同名，其次位于当前构建类型目录、最新修改
+  $excludePattern = '(?i)^(unins\d*|cmake|ctest|cpack|ninja|fixup_bundle|winkit|make|gmake|sh|bash)$|uninstall'
+  $nonExeName = '(?i)\.(so(\.\d+)*|dylib|a|o|obj|lo|la|d|cmake|txt|json|ninja|log|in|sh|py|pdb|ilk|exp|lib|dSYM)$'
+  $isCandidate = {
+    param($f)
+    if ($f.FullName -match '[\\/]CMakeFiles[\\/]') { return $false }
+    if ($f.BaseName -match $excludePattern) { return $false }
+    if ($script:IsWin) { return ($f.Extension -ieq '.exe') }
+    if ($f.Name -match $nonExeName) { return $false }
+    return (Test-ExecutableFile $f.FullName)
+  }
+
   $allExes = @()
   foreach ($d in (Get-ExeSearchDirs)) {
     if (Test-Path -LiteralPath $d -PathType Container) {
-      $allExes += @(Get-ChildItem -LiteralPath $d -Filter '*.exe' -File -ErrorAction SilentlyContinue)
+      $allExes += @(Get-ChildItem -LiteralPath $d -File -ErrorAction SilentlyContinue | Where-Object { & $isCandidate $_ })
     }
   }
   if (-not $allExes.Count -and (Test-Path -LiteralPath $buildDirAbs -PathType Container)) {
-    $allExes = @(Get-ChildItem -LiteralPath $buildDirAbs -Filter '*.exe' -File -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch '\\CMakeFiles\\' })
+    $allExes = @(Get-ChildItem -LiteralPath $buildDirAbs -File -Recurse -ErrorAction SilentlyContinue | Where-Object { & $isCandidate $_ })
   }
-  $excludePattern = '(?i)^(unins\d*|cmake|ctest|cpack|ninja|fixup_bundle|winkit)$|uninstall'
-  $filtered = @($allExes | Where-Object { $_.BaseName -notmatch $excludePattern } | Sort-Object FullName -Unique)
+  $allExes = @($allExes | Sort-Object FullName -Unique)
   $projName = Split-Path -Leaf $root
-  $sameAsProj = @($filtered | Where-Object { $_.BaseName -ieq $projName })
+  $sameAsProj = @($allExes | Where-Object { $_.BaseName -ieq $projName })
   if ($sameAsProj.Count -eq 1) {
     Write-Detail "自动选择与项目同名可执行文件：$($sameAsProj[0].FullName)"
     return $sameAsProj[0].FullName
   }
-  $allExes = $filtered
   if (-not $allExes.Count) {
     if ($AllowMissing) { return $null }
     Fail "构建目录 $buildDirAbs 下未找到可执行文件。请先构建，或在插件设置中指定 target 或 runExe。"
   }
-  $btSeg = '\' + [regex]::Escape($BuildType) + '\'
-  $chosen = $allExes | Sort-Object @{ Expression = { [int]($_.FullName.Contains($btSeg)) }; Descending = $true }, @{ Expression = 'LastWriteTime'; Descending = $true } | Select-Object -First 1
+  $btSeg = '[\\/]' + [regex]::Escape($BuildType) + '[\\/]'
+  $chosen = $allExes | Sort-Object @{ Expression = { [int]($_.FullName -match $btSeg) }; Descending = $true }, @{ Expression = 'LastWriteTime'; Descending = $true } | Select-Object -First 1
   if ($allExes.Count -gt 1) {
-    Write-Detail "发现 $($allExes.Count) 个候选 exe，自动选择最新构建的：$($chosen.Name)（可用设置 target 或 runExe 固定）"
+    Write-Detail "发现 $($allExes.Count) 个候选可执行文件，自动选择最新构建的：$($chosen.Name)（可用设置 target 或 runExe 固定）"
   }
   return $chosen.FullName
 }
@@ -884,15 +1159,29 @@ function Invoke-StopAction {
   $skipped = 0
 
   if ($exe) {
-    $baseName = [IO.Path]::GetFileNameWithoutExtension($exe)
-    # 只结束可执行文件路径位于当前构建目录内的进程，避免误杀已安装或其它目录下的同名程序
-    $dirNorm = (Normalize-PathKey $buildDirAbs).TrimEnd('\') + '\'
-    $procs = @(Get-Process -Name $baseName -ErrorAction SilentlyContinue)
+    $exeLeaf = [IO.Path]::GetFileName($exe)
+    if ($script:IsWin) {
+      $baseName = [IO.Path]::GetFileNameWithoutExtension($exe)
+      $procs = @(Get-Process -Name $baseName -ErrorAction SilentlyContinue)
+    } else {
+      # Unix 上先按可执行文件名筛选进程（进程名 comm 可能被截断到 15 个字符）
+      $procs = @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
+        try {
+          $p = $_.Path
+          return ($p -and ([IO.Path]::GetFileName($p) -eq $exeLeaf))
+        } catch { return $false }
+      })
+    }
+    # 结束可执行文件路径位于当前构建目录内、或恰好等于解析后目标程序的进程（runExe 可指向构建目录外，如 bin/App.exe）；
+    # 其余同名进程一律跳过，避免误杀已安装或其它目录下的同名程序
+    $exeKey = if ($exe) { Get-CanonicalKey $exe } else { '' }
     $matched = @($procs | Where-Object {
       try {
-        $pNorm = if ($_.Path) { Normalize-PathKey $_.Path } else { '' }
-        if (-not $pNorm) { return $false }
-        return ($pNorm.StartsWith($dirNorm) -and $pNorm -notmatch '\\CMakeFiles\\')
+        $p = $_.Path
+        if (-not $p) { return $false }
+        if ($exeKey -and ((Get-CanonicalKey $p) -eq $exeKey)) { return $true }
+        if (-not (Test-PathWithin $p $buildDirAbs)) { return $false }
+        return ($p -notmatch '[\\/]CMakeFiles[\\/]')
       } catch { return $false }
     })
     $skipped = $procs.Count - $matched.Count
@@ -905,7 +1194,7 @@ function Invoke-StopAction {
   if ($killed -eq 0) {
     if (-not $QuietIfNone) {
       if ($skipped -gt 0) {
-        Write-Host "  [提示] 检测到 $skipped 个同名进程，但都不在构建目录内，已跳过（避免误杀已安装版本）。" -ForegroundColor Yellow
+        Write-Host "  [提示] 检测到 $skipped 个同名进程，但既不在构建目录内、也不是 runExe 指定的程序，已跳过（避免误杀已安装版本）。" -ForegroundColor Yellow
       } else {
         Write-Host '  [提示] 未检测到正在运行的目标进程。' -ForegroundColor Yellow
       }

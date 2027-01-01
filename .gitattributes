@@ -1,0 +1,2 @@
+# 保证 POSIX sh 脚本在任何平台检出时都使用 LF，否则 Linux / macOS 无法执行
+*.sh text eol=lf
