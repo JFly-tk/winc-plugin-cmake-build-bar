@@ -4,7 +4,7 @@
   "type": "declarative",
   "id": "jfly-tk.cmake-build-bar",
   "name": "CMake 构建调试栏",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "winc": ">=0.4.0",
   "license": "MIT",
   "description": "通用 CMake 工具栏（结束、构建运行、清理、配置），构建参数通过插件设置配置，按钮零弹窗在集成终端实时执行并同步问题面板。",
@@ -62,9 +62,9 @@
       {
         "key": "compiler",
         "title": "编译器",
-        "description": "编译器工具链；auto 优先沿用缓存，否则自动检测 MSVC / Clang-CL / GCC。",
+        "description": "编译器工具链；auto 优先沿用缓存编译器（包括普通 clang / clang++），否则自动检测 MSVC / Clang-CL / GCC / Clang。",
         "type": "choice",
-        "options": ["auto", "msvc", "clang-cl", "gcc"],
+        "options": ["auto", "msvc", "clang-cl", "gcc", "clang"],
         "default": "auto"
       },
       {

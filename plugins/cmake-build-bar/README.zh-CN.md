@@ -10,7 +10,7 @@
 
 | 按钮 | 图标 | 行为 |
 | --- | --- | --- |
-| 结束 | `winc:stop` | 结束当前构建目录 / 配置的 `runExe` 对应的运行中进程（不误杀同名无关进程） |
+| 结束 | `winc:stop` | 结束可执行文件路径位于当前构建目录内、与构建目录 / 配置的 `runExe` 对应的运行中进程；构建目录外的同名进程不会被误杀 |
 | 构建运行 | `winc:run` | 先静默结束旧目标进程，再按需配置、编译并启动可执行文件；编译错误/警告同步到问题面板 |
 | 清理 | `winc:clean` | 执行 `cmake --build <构建目录> --config <类型> --target clean` |
 | 配置 | `winc:configure` | 调用内置 `settings` 命令打开 Winc 设置页，在左侧列表选择「CMake 构建调试栏」即可修改参数 |
@@ -25,7 +25,7 @@
 | --- | --- | --- |
 | `buildType` | `RelWithDebInfo` | `Debug` / `RelWithDebInfo` / `Release` / `MinSizeRel` |
 | `generator` | `auto` | `auto` 优先沿用缓存生成器，否则优先 Ninja、其次本机 VS、再次 NMake；也可手填 `Visual Studio 17 2022` 等 |
-| `compiler` | `auto` | `auto` / `msvc` / `clang-cl` / `gcc`；切换编译器或生成器导致与缓存不一致时会自动清理 CMake 缓存后重配 |
+| `compiler` | `auto` | `auto` / `msvc` / `clang-cl` / `gcc` / `clang`；`auto` 优先沿用缓存编译器（包括普通 `clang` / `clang++`）；切换编译器或生成器导致与缓存不一致时会自动清理 CMake 缓存后重配 |
 | `toolchainFile` | 留空 | 可选 `CMAKE_TOOLCHAIN_FILE`；留空自动沿用缓存中的工具链文件 |
 | `buildDir` | `auto` | `auto` 在常见构建目录中按生成器/编译器匹配度自动选择，无缓存则用 `<项目>/build` |
 | `target` | `all` | `all` 编译全部目标；指定具体 target 名时也便于「结束 / 运行」精确找 exe |
@@ -37,7 +37,7 @@
 
 - Windows、Winc `>= 0.4.0`、PowerShell 7（`pwsh.exe` 在 `PATH` 中），**不需要安装 Python**。
 - CMake（`PATH`、Visual Studio 自带或 `C:\Qt\Tools\CMake_64\bin\cmake.exe`）。
-- 与所选编译器匹配的构建工具：MSVC 需 Visual Studio C++ 桌面开发工作负载；`clang-cl` 需 LLVM 或 VS Clang 组件；`gcc` 需 MinGW-w64；Ninja 生成器需 `ninja.exe`（支持 VS/Qt 自带 Ninja）。
+- 与所选编译器匹配的构建工具：MSVC 需 Visual Studio C++ 桌面开发工作负载；`clang-cl` 需 LLVM 或 VS Clang 组件；`clang` 需 LLVM 的 `clang.exe` / `clang++.exe`（在 PATH 中或 VS 自带 LLVM）；`gcc` 需 MinGW-w64；Ninja 生成器需 `ninja.exe`（支持 VS/Qt 自带 Ninja）。
 
 ## 权限与数据说明
 

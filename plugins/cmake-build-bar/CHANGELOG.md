@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.2
+
+- `结束` / `构建运行` only end processes whose executable path is inside the current build directory. Removed the same-name fallback that could stop an installed release elsewhere; same-name processes outside the build folder are reported and left running.
+- Auto mode now recognizes plain `clang` / `clang++` (including versioned names) from `CMakeCache.txt` and keeps the cached compiler, so existing plain-Clang build trees are no longer treated as a compiler change and cleared. Added `clang` as an explicit compiler choice (LLVM `clang.exe` / `clang++.exe` in `PATH` or Visual Studio LLVM).
+
 ## 0.0.1
 
 Initial release of `jfly-tk.cmake-build-bar` (Windows, Winc >= 0.4.0).

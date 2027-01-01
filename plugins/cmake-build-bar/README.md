@@ -10,7 +10,7 @@ The plugin contributes **4 buttons** on the plugin toolbar and only appears when
 
 | Button | Icon | Action |
 | --- | --- | --- |
-| 结束 | stop | Stops running executable(s) belonging to the current build directory / configured `runExe`. |
+| 结束 | stop | Stops running executable(s) whose image path is inside the current build directory (matching the build directory / configured `runExe`). Same-name processes outside the build directory are left running. |
 | 构建运行 | run | Stops old target processes, configures (if needed), builds, and launches the executable. Compiler errors/warnings are matched into Winc's Problems panel. |
 | 清理 | clean | Runs `cmake --build <buildDir> --target clean`. |
 | 配置 | configure | Opens Winc's native Settings window (`settings` command), where plugin settings are listed. |
@@ -25,7 +25,7 @@ Parameters are declared with `contributes.settings` and edited in **Settings →
 | --- | --- | --- | --- |
 | `buildType` | 构建类型 | `RelWithDebInfo` | `Debug`, `RelWithDebInfo`, `Release`, or `MinSizeRel`. |
 | `generator` | 生成器 | `auto` | CMake generator (e.g. `Ninja`, `Ninja Multi-Config`, `Visual Studio 17 2022`). `auto` reuses existing cache or picks Ninja / VS automatically. |
-| `compiler` | 编译器 | `auto` | `auto`, `msvc`, `clang-cl`, or `gcc`. |
+| `compiler` | 编译器 | `auto` | `auto`, `msvc`, `clang-cl`, `gcc`, or `clang`. `auto` reuses the cached compiler, including plain `clang` / `clang++`. |
 | `toolchainFile` | 工具链文件 | `""` | Optional `CMAKE_TOOLCHAIN_FILE` path; empty reuses cache value if present. |
 | `buildDir` | 构建目录 | `auto` | `auto` scores existing build directories (`build`, `build/*`, `out/build/*`, etc.) by matching generator/compiler, or falls back to `<root>/build`. |
 | `target` | 构建目标 | `all` | `all` builds everything; a specific target name also guides executable lookup for Run/Stop. |
@@ -38,7 +38,7 @@ Parameters are declared with `contributes.settings` and edited in **Settings →
 - Windows, Winc `>= 0.4.0`.
 - PowerShell 7 (`pwsh.exe` available in `PATH`). **Python is not required.**
 - CMake (`cmake.exe` in `PATH`, Visual Studio bundled CMake, or `C:\Qt\Tools\CMake_64\bin\cmake.exe`).
-- Toolchain matching your settings: Visual Studio C++ desktop workload (`vcvars64.bat` / MSBuild) for `msvc`, LLVM/Visual Studio `clang-cl` for `clang-cl`, or MinGW-w64 for `gcc`. Ninja (`ninja.exe` in `PATH` or bundled with VS/Qt) is used for Ninja generators.
+- Toolchain matching your settings: Visual Studio C++ desktop workload (`vcvars64.bat` / MSBuild) for `msvc`, LLVM/Visual Studio `clang-cl` for `clang-cl`, LLVM `clang.exe` / `clang++.exe` for `clang`, or MinGW-w64 for `gcc`. Ninja (`ninja.exe` in `PATH` or bundled with VS/Qt) is used for Ninja generators.
 
 ## Permissions and data behavior
 

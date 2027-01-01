@@ -13,13 +13,13 @@
     configure  清理构建目录的 CMake 缓存状态后重新配置
     clean      清理编译产物（cmake --build --target clean）
     run        启动已构建的可执行文件
-    stop       结束正在运行的可执行文件
+    stop       结束正在运行的可执行文件（仅限路径位于当前构建目录内的进程）
 
   自动检测规则：
     buildDir 为空或 auto  ：优先在 build、build/*、build-*、out/build/* 及顶层含 CMakeCache.txt 的目录中，
                            选择已有缓存里与本次生成器/编译器/构建类型最匹配的一个；无缓存则使用 <项目>/build。
     generator 为 auto     ：优先沿用已选构建目录缓存中的生成器；新目录优先 Ninja，其次本机最新 VS，再次 NMake。
-    compiler 为 auto      ：优先沿用缓存编译器；新目录优先 MSVC（有 vcvars64 时），否则 Clang-CL，再否则 GCC。
+    compiler 为 auto      ：优先沿用缓存编译器（含普通 clang / clang++）；新目录优先 MSVC（有 vcvars64 时），否则 Clang-CL，再否则 GCC / Clang。
     toolchainFile 为空    ：若缓存中已有 CMAKE_TOOLCHAIN_FILE 则自动沿用。
     qtDir 为 auto         ：优先沿用缓存中的 Qt 根目录；若工程引用了 Qt 且未配置过，自动查找本机 Qt 套件；否则不传。
     target 为空 / - / all ：构建全部目标；运行/结束时自动在构建目录下查找可执行文件。
@@ -211,6 +211,23 @@ function Find-ClangClExe {
   return $null
 }
 
+function Find-ClangExe {
+  $cmd = Get-Command clang.exe -ErrorAction SilentlyContinue
+  if ($cmd) { return $cmd.Source }
+  foreach ($inst in (Get-VsInstances | Sort-Object { [version]($_.installationVersion -replace '[^\d.].*$', '') } -Descending)) {
+    if (-not $inst.installationPath) { continue }
+    $p = Join-Path $inst.installationPath 'VC\Tools\Llvm\x64\bin\clang.exe'
+    if (Test-Path -LiteralPath $p) { return $p }
+  }
+  foreach ($p in @(
+    $(if (${env:ProgramFiles}) { Join-Path ${env:ProgramFiles} 'LLVM\bin\clang.exe' }),
+    'C:\Program Files\LLVM\bin\clang.exe'
+  )) {
+    if ($p -and (Test-Path -LiteralPath $p -PathType Leaf)) { return $p }
+  }
+  return $null
+}
+
 function Add-ToPath([string]$Dir) {
   if (-not $Dir) { return }
   $cur = [Environment]::GetEnvironmentVariable('PATH', 'Process')
@@ -239,6 +256,7 @@ function Get-CompilerFamily([string]$ExePath) {
   if (-not $ExePath) { return '' }
   $name = [IO.Path]::GetFileNameWithoutExtension($ExePath).ToLowerInvariant()
   if ($name -like '*clang-cl*') { return 'clang-cl' }
+  if ($name -match '^clang(\+\+)?(-\d+(\.\d+)*)?$') { return 'clang' }
   if ($name -eq 'cl') { return 'msvc' }
   if ($name -match '^(gcc|g\+\+|cc|c\+\+)$' -or $name -like 'gcc*' -or $name -like 'g++*' -or $name -like '*-gcc*' -or $name -like '*-g++*') { return 'gcc' }
   return $name
@@ -312,6 +330,7 @@ function Test-GeneratorCompilerMatch([string]$Gen, [string]$Comp) {
   if ($Gen -like 'Visual Studio*') { return $Comp -eq 'msvc' }
   if ($Comp -eq 'gcc') { return $Gen -in @('Ninja', 'Ninja Multi-Config', 'MinGW Makefiles', 'Unix Makefiles') }
   if ($Comp -eq 'clang-cl') { return $Gen -in @('Ninja', 'Ninja Multi-Config', 'Unix Makefiles') }
+  if ($Comp -eq 'clang') { return $Gen -in @('Ninja', 'Ninja Multi-Config', 'MinGW Makefiles', 'Unix Makefiles') }
   return $true
 }
 
@@ -352,7 +371,7 @@ function Resolve-GeneratorAndCompiler {
   }
 
   if (Test-AutoValue $script:Compiler) {
-    if ($cachedFamily -in @('msvc', 'clang-cl', 'gcc') -and (Test-GeneratorCompilerMatch $script:Generator $cachedFamily)) {
+    if ($cachedFamily -in @('msvc', 'clang-cl', 'gcc', 'clang') -and (Test-GeneratorCompilerMatch $script:Generator $cachedFamily)) {
       $script:Compiler = $cachedFamily
       Write-Detail "自动沿用缓存编译器：$($script:Compiler)"
     } elseif ($script:Generator -like 'Visual Studio*' -or $script:Generator -eq 'NMake Makefiles') {
@@ -365,6 +384,7 @@ function Resolve-GeneratorAndCompiler {
       if (Find-VcVars $script:Generator) { $script:Compiler = 'msvc' }
       elseif (Find-ClangClExe) { $script:Compiler = 'clang-cl' }
       elseif (Find-GccExe) { $script:Compiler = 'gcc' }
+      elseif (Find-ClangExe) { $script:Compiler = 'clang' }
       else { $script:Compiler = 'msvc' }
       Write-Detail "自动选择编译器：$($script:Compiler)"
     }
@@ -443,7 +463,7 @@ function Prepare-BuildTools {
   $script:IsVsGenerator = $Generator -like 'Visual Studio*'
   $script:IsMultiConfig = $script:IsVsGenerator -or $Generator -like '*Multi-Config*'
 
-  $validCompilers = @('msvc', 'clang-cl', 'gcc')
+  $validCompilers = @('msvc', 'clang-cl', 'gcc', 'clang')
   if ($Compiler -notin $validCompilers) {
     Fail "不支持的编译器「$Compiler」，可选：$($validCompilers -join ' / ')（或 auto）"
   }
@@ -467,10 +487,15 @@ function Prepare-BuildTools {
     if ($script:IsVsGenerator) { Fail "生成器「$Generator」使用 MSVC 工具链；使用 $Compiler 请改选 Ninja 或 Ninja Multi-Config 生成器。" }
     if ($Compiler -eq 'gcc') { Fail "GCC（MinGW）请配合 Ninja 或 MinGW Makefiles 生成器（当前为「$Generator」）。" }
     if ($Compiler -eq 'clang-cl') { Fail "Clang-CL 请配合 Ninja 生成器使用（当前为「$Generator」）。" }
+    if ($Compiler -eq 'clang') { Fail "Clang 请配合 Ninja、Ninja Multi-Config 或 MinGW Makefiles 生成器（当前为「$Generator」）。" }
   }
 
-  if ($Compiler -in @('msvc', 'clang-cl') -or $Generator -in @('NMake Makefiles', 'Ninja Multi-Config')) {
+  if ($Compiler -in @('msvc', 'clang-cl') -or (($Generator -in @('NMake Makefiles', 'Ninja Multi-Config')) -and $Compiler -notin @('gcc', 'clang'))) {
     Import-MsvcEnvironment $(if ($script:IsVsGenerator) { $Generator } else { '' })
+  } elseif ($Compiler -eq 'clang') {
+    # 普通 Clang 在 Windows 上通常也使用 MSVC 兼容目标，若本机有 VS 则加载其 SDK/链接环境；没有也不强求
+    $preferred = if ($script:IsVsGenerator) { $Generator } else { '' }
+    if (Find-VcVars $preferred) { Import-MsvcEnvironment $preferred }
   }
 
   $script:CCompilerPath = $null
@@ -486,6 +511,20 @@ function Prepare-BuildTools {
     Write-Detail "Clang-CL：$clang"
     $script:CCompilerPath = $clang
     $script:CxxCompilerPath = $clang
+  } elseif ($Compiler -eq 'clang') {
+    $clang = Find-ClangExe
+    if (-not $clang) { Fail '未找到 clang.exe，请安装 LLVM 并将 clang.exe / clang++.exe 加入 PATH。' }
+    $clangDir = Split-Path -Parent $clang
+    $clangxx = Join-Path $clangDir 'clang++.exe'
+    if (-not (Test-Path -LiteralPath $clangxx -PathType Leaf)) {
+      $cmd = Get-Command clang++.exe -ErrorAction SilentlyContinue
+      if ($cmd) { $clangxx = $cmd.Source } else { Fail "找到 clang 但未找到配套 clang++：$clangxx" }
+    }
+    Add-ToPath $clangDir
+    Add-ToPath (Split-Path -Parent $clangxx)
+    Write-Detail "Clang：$clang"
+    $script:CCompilerPath = $clang
+    $script:CxxCompilerPath = $clangxx
   } elseif ($Compiler -eq 'gcc') {
     $gcc = Find-GccExe
     if (-not $gcc) { Fail '未找到 gcc，请安装 MinGW-w64 并加入 PATH（或在 Qt Tools 下安装 MinGW）。' }
@@ -842,25 +881,21 @@ function Invoke-StopAction {
   Write-Detail "构建目录：$buildDirAbs  构建类型：$BuildType"
   $exe = Resolve-TargetExe -AllowMissing
   $killed = 0
+  $skipped = 0
 
   if ($exe) {
     $baseName = [IO.Path]::GetFileNameWithoutExtension($exe)
-    $exeNorm = Normalize-PathKey $exe
+    # 只结束可执行文件路径位于当前构建目录内的进程，避免误杀已安装或其它目录下的同名程序
     $dirNorm = (Normalize-PathKey $buildDirAbs).TrimEnd('\') + '\'
     $procs = @(Get-Process -Name $baseName -ErrorAction SilentlyContinue)
     $matched = @($procs | Where-Object {
       try {
         $pNorm = if ($_.Path) { Normalize-PathKey $_.Path } else { '' }
         if (-not $pNorm) { return $false }
-        if ($pNorm -eq $exeNorm) { return $true }
-        return (-not $RunExe -and $pNorm.StartsWith($dirNorm) -and $pNorm -notmatch '\\CMakeFiles\\')
+        return ($pNorm.StartsWith($dirNorm) -and $pNorm -notmatch '\\CMakeFiles\\')
       } catch { return $false }
     })
-    if (-not $matched.Count -and -not (Test-AutoValue $RunExe)) { $matched = $procs }
-    if ($matched.Count -eq 0 -and $procs.Count -gt 0 -and -not (Test-Path -LiteralPath $exe -PathType Leaf)) {
-      # exe 已被清理掉时按名字兜底
-      $matched = $procs
-    }
+    $skipped = $procs.Count - $matched.Count
     foreach ($p in $matched) {
       Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
       $killed++
@@ -868,7 +903,13 @@ function Invoke-StopAction {
   }
 
   if ($killed -eq 0) {
-    if (-not $QuietIfNone) { Write-Host '  [提示] 未检测到正在运行的目标进程。' -ForegroundColor Yellow }
+    if (-not $QuietIfNone) {
+      if ($skipped -gt 0) {
+        Write-Host "  [提示] 检测到 $skipped 个同名进程，但都不在构建目录内，已跳过（避免误杀已安装版本）。" -ForegroundColor Yellow
+      } else {
+        Write-Host '  [提示] 未检测到正在运行的目标进程。' -ForegroundColor Yellow
+      }
+    }
     return
   }
   Write-Host "  [完成] 已结束 $killed 个目标进程。" -ForegroundColor Green
