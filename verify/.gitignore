@@ -1,0 +1,6 @@
+# 运行产物(result.json / 日志)不入库;发版证据由 CI 归档
+results/
+__pycache__/
+*.pyc
+evidence/
+evidence-toolchain.lock

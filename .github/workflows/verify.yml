@@ -1,0 +1,510 @@
+# 跨平台验证矩阵(方案 §9 P2),位于 verify 分支。
+# - 由 develop 分支 verify-trigger.yml 自动触发;main 不带触发器,需要复核时手动触发(branch_ref=main)
+# - 检出 verify 分支自身(执行器)+ 被测插件精确 SHA + sibling 同分支(被测对象)
+# - 7 档位 × 2 插件 = 14 job,证据按 profile+plugin 归档为 artifact
+name: verify
+
+on:
+  workflow_dispatch:
+    inputs:
+      plugin_sha:
+        description: '被测插件精确 SHA(留空则按 branch_ref 分支 HEAD 检出)'
+        required: false
+        default: ''
+      trigger_plugin:
+        description: '触发仓插件名,如 cmake-build-bar / android-build-bar'
+        required: false
+        default: ''
+      branch_ref:
+        description: '被测分支(develop / main),决定目标与 sibling 检出分支'
+        required: false
+        default: 'main'
+  push:
+    branches: ["verify"]
+
+env:
+  PLUGIN_SHA: ${{ inputs.plugin_sha || '' }}
+  TRIGGER_PLUGIN: ${{ inputs.trigger_plugin || '' }}
+  BRANCH_REF: ${{ inputs.branch_ref || 'main' }}
+
+concurrency:
+  group: verify-${{ inputs.trigger_plugin || github.ref_name }}-${{ inputs.branch_ref || 'self' }}
+  cancel-in-progress: true
+
+jobs:
+  linux-gnu:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - plugin: cmake-build-bar
+            sibling: android-build-bar
+          - plugin: android-build-bar
+            sibling: cmake-build-bar
+    runs-on: ubuntu-latest
+    container:
+      image: ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
+    steps:
+      - name: Install base tools
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq git python3 ca-certificates cmake make ninja-build gcc g++ procps
+      - uses: actions/checkout@v4
+        with:
+          ref: verify
+      - name: Checkout target plugin
+        uses: actions/checkout@v4
+        with:
+          repository: JFly-tk/winc-plugin-${{ matrix.plugin }}
+          ref: ${{ (env.TRIGGER_PLUGIN == matrix.plugin && env.PLUGIN_SHA != '' && env.PLUGIN_SHA) || env.BRANCH_REF }}
+          path: target
+      - name: Checkout sibling plugin
+        uses: actions/checkout@v4
+        with:
+          repository: JFly-tk/winc-plugin-${{ matrix.sibling }}
+          ref: ${{ env.BRANCH_REF }}
+          path: sibling
+      - name: toolchain.lock
+        run: |
+          {
+            echo "profile=linux-gnu"
+            echo "plugin=${{ matrix.plugin }}"
+            echo "target_ref=$(git -C target rev-parse HEAD)"
+            . /etc/os-release; echo "os=$PRETTY_NAME"
+            git --version
+            python3 --version
+            echo "sh=$(readlink -f /bin/sh)"
+          } > evidence-toolchain.lock
+      - name: L0 static checks
+        run: |
+          sh verify/verify.sh --level L0 --profile linux-gnu \
+            --plugin-dir "target/plugins/${{ matrix.plugin }}" \
+            --sibling "sibling/plugins/${{ matrix.sibling }}" \
+            --out "evidence/${{ matrix.plugin }}-linux-gnu-l0"
+      - name: L1 contract cases
+        run: |
+          sh verify/verify.sh --level L1 --profile linux-gnu \
+            --plugin-dir "target/plugins/${{ matrix.plugin }}" \
+            --out "evidence/${{ matrix.plugin }}-linux-gnu-l1"
+      - name: L2 real toolchain cases
+        run: |
+          sh verify/verify.sh --level L2 --profile linux-gnu \
+            --plugin-dir "target/plugins/${{ matrix.plugin }}" \
+            --out "evidence/${{ matrix.plugin }}-linux-gnu-l2"
+      - name: Collect toolchain.lock
+        run: mv evidence-toolchain.lock "evidence/${{ matrix.plugin }}-linux-gnu-toolchain.lock"
+      - name: Upload evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: evidence-linux-gnu-${{ matrix.plugin }}
+          path: evidence/
+          retention-days: 30
+
+  linux-clang:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - plugin: cmake-build-bar
+            sibling: android-build-bar
+          - plugin: android-build-bar
+            sibling: cmake-build-bar
+    runs-on: ubuntu-latest
+    container:
+      image: ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
+    steps:
+      - name: Install base tools
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq git python3 ca-certificates cmake make ninja-build clang procps
+      - uses: actions/checkout@v4
+        with:
+          ref: verify
+      - name: Checkout target plugin
+        uses: actions/checkout@v4
+        with:
+          repository: JFly-tk/winc-plugin-${{ matrix.plugin }}
+          ref: ${{ (env.TRIGGER_PLUGIN == matrix.plugin && env.PLUGIN_SHA != '' && env.PLUGIN_SHA) || env.BRANCH_REF }}
+          path: target
+      - name: Checkout sibling plugin
+        uses: actions/checkout@v4
+        with:
+          repository: JFly-tk/winc-plugin-${{ matrix.sibling }}
+          ref: ${{ env.BRANCH_REF }}
+          path: sibling
+      - name: toolchain.lock
+        run: |
+          {
+            echo "profile=linux-clang"
+            echo "plugin=${{ matrix.plugin }}"
+            echo "target_ref=$(git -C target rev-parse HEAD)"
+            . /etc/os-release; echo "os=$PRETTY_NAME"
+            git --version
+            python3 --version
+            echo "sh=$(readlink -f /bin/sh)"
+            clang --version | head -1
+          } > evidence-toolchain.lock
+      - name: L0 static checks
+        run: |
+          sh verify/verify.sh --level L0 --profile linux-clang \
+            --plugin-dir "target/plugins/${{ matrix.plugin }}" \
+            --sibling "sibling/plugins/${{ matrix.sibling }}" \
+            --out "evidence/${{ matrix.plugin }}-linux-clang-l0"
+      - name: L1 contract cases
+        run: |
+          sh verify/verify.sh --level L1 --profile linux-clang \
+            --plugin-dir "target/plugins/${{ matrix.plugin }}" \
+            --out "evidence/${{ matrix.plugin }}-linux-clang-l1"
+      - name: L2 real toolchain cases
+        run: |
+          sh verify/verify.sh --level L2 --profile linux-clang \
+            --plugin-dir "target/plugins/${{ matrix.plugin }}" \
+            --out "evidence/${{ matrix.plugin }}-linux-clang-l2"
+      - name: Collect toolchain.lock
+        run: mv evidence-toolchain.lock "evidence/${{ matrix.plugin }}-linux-clang-toolchain.lock"
+      - name: Upload evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: evidence-linux-clang-${{ matrix.plugin }}
+          path: evidence/
+          retention-days: 30
+
+  # 上一代 Ubuntu LTS 基线:覆盖仍广泛使用的 22.04(glibc 2.35 / GCC 11 / dash)
+  linux-ubuntu2204:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - plugin: cmake-build-bar
+            sibling: android-build-bar
+          - plugin: android-build-bar
+            sibling: cmake-build-bar
+    runs-on: ubuntu-latest
+    container:
+      image: ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f
+    steps:
+      - name: Install base tools
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq git python3 ca-certificates cmake make ninja-build gcc g++ procps bash dash
+      - uses: actions/checkout@v4
+        with:
+          ref: verify
+      - name: Checkout target plugin
+        uses: actions/checkout@v4
+        with:
+          repository: JFly-tk/winc-plugin-${{ matrix.plugin }}
+          ref: ${{ (env.TRIGGER_PLUGIN == matrix.plugin && env.PLUGIN_SHA != '' && env.PLUGIN_SHA) || env.BRANCH_REF }}
+          path: target
+      - name: Checkout sibling plugin
+        uses: actions/checkout@v4
+        with:
+          repository: JFly-tk/winc-plugin-${{ matrix.sibling }}
+          ref: ${{ env.BRANCH_REF }}
+          path: sibling
+      - name: toolchain.lock
+        run: |
+          {
+            echo "profile=linux-ubuntu2204"
+            echo "plugin=${{ matrix.plugin }}"
+            echo "target_ref=$(git -C target rev-parse HEAD)"
+            . /etc/os-release; echo "os=$PRETTY_NAME"
+            git --version
+            python3 --version
+            echo "sh=$(readlink -f /bin/sh)"
+          } > evidence-toolchain.lock
+      - name: L0 static checks
+        run: |
+          sh verify/verify.sh --level L0 --profile linux-ubuntu2204 \
+            --plugin-dir "target/plugins/${{ matrix.plugin }}" \
+            --sibling "sibling/plugins/${{ matrix.sibling }}" \
+            --out "evidence/${{ matrix.plugin }}-linux-ubuntu2204-l0"
+      - name: L1 contract cases
+        run: |
+          sh verify/verify.sh --level L1 --profile linux-ubuntu2204 \
+            --plugin-dir "target/plugins/${{ matrix.plugin }}" \
+            --out "evidence/${{ matrix.plugin }}-linux-ubuntu2204-l1"
+      - name: L2 real toolchain cases
+        run: |
+          sh verify/verify.sh --level L2 --profile linux-ubuntu2204 \
+            --plugin-dir "target/plugins/${{ matrix.plugin }}" \
+            --out "evidence/${{ matrix.plugin }}-linux-ubuntu2204-l2"
+      - name: Collect toolchain.lock
+        run: mv evidence-toolchain.lock "evidence/${{ matrix.plugin }}-linux-ubuntu2204-toolchain.lock"
+      - name: Upload evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: evidence-linux-ubuntu2204-${{ matrix.plugin }}
+          path: evidence/
+          retention-days: 30
+
+  # musl 容器无法运行 node20 的 actions(checkout/upload-artifact),
+  # 因此手动 git clone,证据写入 $GITHUB_STEP_SUMMARY。
+  linux-busybox:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - plugin: cmake-build-bar
+            sibling: android-build-bar
+          - plugin: android-build-bar
+            sibling: cmake-build-bar
+    runs-on: ubuntu-latest
+    container:
+      image: alpine:3.19@sha256:6baf43584bcb78f2e5847d1de515f23499913ac9f12bdf834811a3145eb11ca1
+    steps:
+      - name: Install base tools
+        run: apk add --no-cache git python3 cmake make ninja gcc g++ musl-dev procps
+      - name: Clone repositories
+        env:
+          PLUGIN: ${{ matrix.plugin }}
+          SIBLING: ${{ matrix.sibling }}
+          TRIGGER_PLUGIN: ${{ env.TRIGGER_PLUGIN }}
+          PLUGIN_SHA: ${{ env.PLUGIN_SHA }}
+          BRANCH_REF: ${{ env.BRANCH_REF }}
+        run: |
+          git clone --depth 1 --branch verify "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" repo
+          git clone --depth 1 --branch "$BRANCH_REF" "https://github.com/JFly-tk/winc-plugin-$PLUGIN" target
+          if [ -n "$PLUGIN_SHA" ] && [ "$TRIGGER_PLUGIN" = "$PLUGIN" ]; then
+            git -C target fetch --depth 1 origin "$PLUGIN_SHA"
+            git -C target checkout FETCH_HEAD
+          fi
+          git clone --depth 1 --branch "$BRANCH_REF" "https://github.com/JFly-tk/winc-plugin-$SIBLING" sibling
+      - name: toolchain.lock
+        run: |
+          {
+            echo "profile=linux-busybox"
+            echo "plugin=${{ matrix.plugin }}"
+            echo "target_ref=$(git -C target rev-parse HEAD)"
+            git --version
+            python3 --version
+            busybox | head -1
+          } > evidence-toolchain.lock
+      - name: L0 static checks
+        run: |
+          cd repo
+          sh verify/verify.sh --level L0 --profile linux-busybox \
+            --plugin-dir "../target/plugins/${{ matrix.plugin }}" \
+            --sibling "../sibling/plugins/${{ matrix.sibling }}" \
+            --out "evidence/${{ matrix.plugin }}-linux-busybox-l0"
+      - name: L1 contract cases
+        run: |
+          cd repo
+          sh verify/verify.sh --level L1 --profile linux-busybox \
+            --plugin-dir "../target/plugins/${{ matrix.plugin }}" \
+            --out "evidence/${{ matrix.plugin }}-linux-busybox-l1"
+      - name: L2 real toolchain cases
+        run: |
+          cd repo
+          sh verify/verify.sh --level L2 --profile linux-busybox \
+            --plugin-dir "../target/plugins/${{ matrix.plugin }}" \
+            --out "evidence/${{ matrix.plugin }}-linux-busybox-l2"
+      - name: Publish evidence summary
+        if: always()
+        run: |
+          mv evidence-toolchain.lock "repo/evidence/${{ matrix.plugin }}-linux-busybox-toolchain.lock" 2>/dev/null || true
+          {
+            echo "## linux-busybox evidence (${{ matrix.plugin }})"
+            for f in repo/evidence/*/result.json; do
+              echo "=== $f"
+              cat "$f"
+            done
+          } >> "$GITHUB_STEP_SUMMARY" || true
+
+  windows-pwsh:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - plugin: cmake-build-bar
+            sibling: android-build-bar
+          - plugin: android-build-bar
+            sibling: cmake-build-bar
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: verify
+      - name: Checkout target plugin
+        uses: actions/checkout@v4
+        with:
+          repository: JFly-tk/winc-plugin-${{ matrix.plugin }}
+          ref: ${{ (env.TRIGGER_PLUGIN == matrix.plugin && env.PLUGIN_SHA != '' && env.PLUGIN_SHA) || env.BRANCH_REF }}
+          path: target
+      - name: Checkout sibling plugin
+        uses: actions/checkout@v4
+        with:
+          repository: JFly-tk/winc-plugin-${{ matrix.sibling }}
+          ref: ${{ env.BRANCH_REF }}
+          path: sibling
+      - name: toolchain.lock
+        shell: pwsh
+        run: |
+          $ps51 = powershell.exe -NoProfile -Command '$PSVersionTable.PSVersion.ToString()'
+          @(
+            "profile=windows-pwsh"
+            "plugin=${{ matrix.plugin }}"
+            "target_ref=$(git -C target rev-parse HEAD)"
+            (git --version)
+            (python --version)
+            "pwsh=$($PSVersionTable.PSVersion)"
+            "ps51=$ps51"
+          ) | Set-Content evidence-toolchain.lock
+      - name: L0 static checks (pwsh parse + full L0)
+        shell: bash
+        run: |
+          sh verify/verify.sh --level L0 --profile windows-pwsh \
+            --plugin-dir "target/plugins/${{ matrix.plugin }}" \
+            --sibling "sibling/plugins/${{ matrix.sibling }}" \
+            --out "evidence/${{ matrix.plugin }}-windows-pwsh-l0"
+      - name: L1 contract cases (sh script via Git Bash)
+        shell: bash
+        run: |
+          sh verify/verify.sh --level L1 --profile windows-pwsh \
+            --plugin-dir "target/plugins/${{ matrix.plugin }}" \
+            --out "evidence/${{ matrix.plugin }}-windows-pwsh-l1"
+      - name: L2 real toolchain cases
+        shell: bash
+        run: |
+          sh verify/verify.sh --level L2 --profile windows-pwsh \
+            --plugin-dir "target/plugins/${{ matrix.plugin }}" \
+            --out "evidence/${{ matrix.plugin }}-windows-pwsh-l2"
+      - name: Collect toolchain.lock
+        shell: bash
+        run: mv evidence-toolchain.lock "evidence/${{ matrix.plugin }}-windows-pwsh-toolchain.lock"
+      - name: Upload evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: evidence-windows-pwsh-${{ matrix.plugin }}
+          path: evidence/
+          retention-days: 30
+
+  macos-15:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - plugin: cmake-build-bar
+            sibling: android-build-bar
+          - plugin: android-build-bar
+            sibling: cmake-build-bar
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: verify
+      - name: Checkout target plugin
+        uses: actions/checkout@v4
+        with:
+          repository: JFly-tk/winc-plugin-${{ matrix.plugin }}
+          ref: ${{ (env.TRIGGER_PLUGIN == matrix.plugin && env.PLUGIN_SHA != '' && env.PLUGIN_SHA) || env.BRANCH_REF }}
+          path: target
+      - name: Checkout sibling plugin
+        uses: actions/checkout@v4
+        with:
+          repository: JFly-tk/winc-plugin-${{ matrix.sibling }}
+          ref: ${{ env.BRANCH_REF }}
+          path: sibling
+      - name: toolchain.lock
+        run: |
+          {
+            echo "profile=macos-15"
+            echo "plugin=${{ matrix.plugin }}"
+            echo "target_ref=$(git -C target rev-parse HEAD)"
+            git --version
+            python3 --version
+            echo "sh=$(readlink /bin/sh 2>/dev/null || echo /bin/sh)"
+            clang --version | head -1
+          } > evidence-toolchain.lock
+      - name: L0 static checks
+        run: |
+          sh verify/verify.sh --level L0 --profile macos-15 \
+            --plugin-dir "target/plugins/${{ matrix.plugin }}" \
+            --sibling "sibling/plugins/${{ matrix.sibling }}" \
+            --out "evidence/${{ matrix.plugin }}-macos-15-l0"
+      - name: L1 contract cases
+        run: |
+          sh verify/verify.sh --level L1 --profile macos-15 \
+            --plugin-dir "target/plugins/${{ matrix.plugin }}" \
+            --out "evidence/${{ matrix.plugin }}-macos-15-l1"
+      - name: L2 real toolchain cases
+        run: |
+          sh verify/verify.sh --level L2 --profile macos-15 \
+            --plugin-dir "target/plugins/${{ matrix.plugin }}" \
+            --out "evidence/${{ matrix.plugin }}-macos-15-l2"
+      - name: Collect toolchain.lock
+        run: mv evidence-toolchain.lock "evidence/${{ matrix.plugin }}-macos-15-toolchain.lock"
+      - name: Upload evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: evidence-macos-15-${{ matrix.plugin }}
+          path: evidence/
+          retention-days: 30
+
+  # Android 真实工具链:JDK 17 + Gradle 8.7 + Android SDK(platform 34 / build-tools 34.0.0)
+  # 不依赖真机/模拟器:真 gradle wrapper 编译 APK(X-L2-06)+ 桩 adb 断言命令链(X-L2-07)
+  l2-android:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - plugin: cmake-build-bar
+            sibling: android-build-bar
+          - plugin: android-build-bar
+            sibling: cmake-build-bar
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: verify
+      - name: Checkout target plugin
+        uses: actions/checkout@v4
+        with:
+          repository: JFly-tk/winc-plugin-${{ matrix.plugin }}
+          ref: ${{ (env.TRIGGER_PLUGIN == matrix.plugin && env.PLUGIN_SHA != '' && env.PLUGIN_SHA) || env.BRANCH_REF }}
+          path: target
+      - name: Checkout sibling plugin
+        uses: actions/checkout@v4
+        with:
+          repository: JFly-tk/winc-plugin-${{ matrix.sibling }}
+          ref: ${{ env.BRANCH_REF }}
+          path: sibling
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install Gradle 8.7 and Android SDK
+        run: |
+          echo "ANDROID_HOME=${ANDROID_HOME:-/usr/local/lib/android/sdk}" >> "$GITHUB_ENV"
+          curl -sSL -o /tmp/gradle.zip https://services.gradle.org/distributions/gradle-8.7-bin.zip
+          unzip -q /tmp/gradle.zip -d /opt
+          echo "/opt/gradle-8.7/bin" >> "$GITHUB_PATH"
+          curl -sSL -o /tmp/cmdline.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+          mkdir -p "$ANDROID_HOME/cmdline-tools"
+          unzip -q /tmp/cmdline.zip -d "$ANDROID_HOME/cmdline-tools"
+          mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" "platforms;android-34" "build-tools;34.0.0" >/dev/null
+      - name: toolchain.lock
+        run: |
+          {
+            echo "profile=l2-android"
+            echo "plugin=${{ matrix.plugin }}"
+            echo "target_ref=$(git -C target rev-parse HEAD)"
+            java -version 2>&1 | head -1
+            /opt/gradle-8.7/bin/gradle --version | grep Gradle
+            echo "ANDROID_HOME=$ANDROID_HOME"
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --list_installed 2>/dev/null | head -10
+          } > evidence-toolchain.lock
+      - name: L2 real toolchain cases
+        run: |
+          sh verify/verify.sh --level L2 --profile l2-android \
+            --plugin-dir "target/plugins/${{ matrix.plugin }}" \
+            --out "evidence/${{ matrix.plugin }}-l2-android-l2"
+      - name: Collect toolchain.lock
+        run: mv evidence-toolchain.lock "evidence/${{ matrix.plugin }}-l2-android-toolchain.lock"
+      - name: Upload evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: evidence-l2-android-${{ matrix.plugin }}
+          path: evidence/
+          retention-days: 30

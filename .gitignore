@@ -1,0 +1,5 @@
+# CI 证据与运行产物不入库
+evidence/
+evidence-toolchain.lock
+__pycache__/
+*.pyc
