@@ -494,7 +494,7 @@ resolve_generator_and_compiler() {
   if ! is_auto "$COMPILER"; then
     case "$(lower "$COMPILER")" in
       msvc|clang-cl)
-        fail "编译器「$COMPILER」仅支持 Windows；$PLATFORM_LABEL 可选：gcc / clang（或 auto）"
+        fail "编译器 ${COMPILER} 仅支持 Windows; ${PLATFORM_LABEL} 可选: gcc / clang (或 auto)"
         ;;
     esac
     explicit_comp=$COMPILER
@@ -560,6 +560,23 @@ resolve_generator_and_compiler() {
 }
 
 is_qt_prefix() { [ -d "$1/lib/cmake/Qt5" ] || [ -d "$1/lib/cmake/Qt6" ]; }
+
+# bash 3.2(macOS /bin/sh)解析 $(...) 内的 case...esac 会误报 `;;`,
+# 因此把匹配逻辑放在函数内的子 shell,命令替换中只保留函数调用。
+pick_qt_kit_from() {
+  (
+    set -f
+    while IFS= read -r kit; do
+      [ -n "$kit" ] || continue
+      leaf=$(lower "$(basename "$kit")")
+      for pat in $2; do
+        case "$leaf" in
+          $pat) printf '%s\n' "$kit"; break ;;
+        esac
+      done
+    done < "$1"
+  ) | sort -r | head -n 1
+}
 
 resolve_qt_dir() {
   local val key kit_root p f uses_qt qr base child cbase sub kit
@@ -678,18 +695,9 @@ clang*'
     done
   done < "$roots_tmp"
 
-  matched=$(
-    set -f
-    while IFS= read -r kit; do
-      [ -n "$kit" ] || continue
-      leaf=$(lower "$(basename "$kit")")
-      for pat in $patterns; do
-        case "$leaf" in
-          $pat) printf '%s\n' "$kit"; break ;;
-        esac
-      done
-    done < "$kits_tmp" | sort -r | head -n 1
-  )
+  # bash 3.2(macOS /bin/sh)在 $(...) 内解析 case...esac 会误报 `;;`,
+  # 因此把匹配逻辑移到函数内的子 shell,命令替换中只保留函数调用。
+  matched=$(pick_qt_kit_from "$kits_tmp" "$patterns")
 
   if [ -n "$matched" ]; then
     detail "自动检测到本机 Qt 套件：$matched"
@@ -709,13 +717,13 @@ prepare_build_tools() {
   case "$lc" in
     gcc|clang) ;;
     *)
-      fail "当前系统（$PLATFORM_LABEL）不支持编译器「$COMPILER」，可选：gcc / clang（或 auto）；msvc / clang-cl 仅适用于 Windows。"
+      fail "当前系统 (${PLATFORM_LABEL}) 不支持编译器 ${COMPILER}, 可选: gcc / clang (或 auto); msvc / clang-cl 仅适用于 Windows."
       ;;
   esac
   case "$(lower "$BUILD_TYPE")" in
     debug|relwithdebinfo|release|minsizerel) ;;
     *)
-      fail "不支持的构建类型「$BUILD_TYPE」，可选：Debug / RelWithDebInfo / Release / MinSizeRel"
+      fail "不支持的构建类型 ${BUILD_TYPE}, 可选: Debug / RelWithDebInfo / Release / MinSizeRel"
       ;;
   esac
   if [ "$IS_MAC" = 1 ]; then
@@ -728,17 +736,17 @@ prepare_build_tools() {
     ninja|'ninja multi-config'|'unix makefiles') ;;
     xcode)
       if [ "$IS_MAC" != 1 ]; then
-        fail "当前系统（$PLATFORM_LABEL）不支持生成器「$GENERATOR」，可选：$valid_gens；Visual Studio / NMake / MinGW 生成器仅适用于 Windows。"
+        fail "当前系统 (${PLATFORM_LABEL}) 不支持生成器 ${GENERATOR}, 可选: ${valid_gens}; Visual Studio / NMake / MinGW 生成器仅适用于 Windows."
       fi
       ;;
     *)
-      fail "当前系统（$PLATFORM_LABEL）不支持生成器「$GENERATOR」，可选：$valid_gens；Visual Studio / NMake / MinGW 生成器仅适用于 Windows。"
+      fail "当前系统 (${PLATFORM_LABEL}) 不支持生成器 ${GENERATOR}, 可选: ${valid_gens}; Visual Studio / NMake / MinGW 生成器仅适用于 Windows."
       ;;
   esac
   if ! gen_comp_match "$GENERATOR" "$COMPILER"; then
     case "$lc" in
-      gcc) fail "GCC 请配合 Ninja、Ninja Multi-Config 或 Unix Makefiles 生成器（当前为「$GENERATOR」）。" ;;
-      clang) fail "Clang 请配合 Ninja、Ninja Multi-Config、Unix Makefiles 或 Xcode 生成器（当前为「$GENERATOR」）。" ;;
+      gcc) fail "GCC 请配合 Ninja、Ninja Multi-Config 或 Unix Makefiles 生成器 (当前为 ${GENERATOR})." ;;
+      clang) fail "Clang 请配合 Ninja、Ninja Multi-Config、Unix Makefiles 或 Xcode 生成器 (当前为 ${GENERATOR})." ;;
     esac
   fi
   if [ "$gen_lc" = 'xcode' ] && ! find_in_path xcodebuild >/dev/null 2>&1; then
@@ -941,12 +949,12 @@ invoke_do_configure() {
   for a in "$@"; do
     if [ -z "$display" ]; then display=$a; else display="$display $a"; fi
   done
-  title "CMake 配置（生成器=$GENERATOR  编译器=$COMPILER  构建类型=$BUILD_TYPE）"
+  title "CMake 配置 (生成器=${GENERATOR}, 编译器=${COMPILER}, 构建类型=${BUILD_TYPE})"
   detail "cmake $display"
   if [ "$DRY_RUN" = 1 ]; then return 0; fi
   "$CMAKE_EXE" "$@"
   code=$?
-  if [ "$code" -ne 0 ]; then fail "CMake 配置失败（退出码 $code）" "$code"; fi
+  if [ "$code" -ne 0 ]; then fail "CMake 配置失败 (退出码 ${code})" "$code"; fi
   ok 'CMake 配置成功'
 }
 
@@ -959,12 +967,12 @@ invoke_do_build() {
   for a in "$@"; do
     if [ -z "$display" ]; then display=$a; else display="$display $a"; fi
   done
-  title "开始编译（$BUILD_TYPE）"
+  title "开始编译 (${BUILD_TYPE})"
   detail "cmake $display"
   if [ "$DRY_RUN" = 1 ]; then return 0; fi
   "$CMAKE_EXE" "$@"
   code=$?
-  if [ "$code" -ne 0 ]; then fail "编译失败（退出码 $code）" "$code"; fi
+  if [ "$code" -ne 0 ]; then fail "编译失败 (退出码 ${code})" "$code"; fi
   ok '编译成功'
 }
 
@@ -990,7 +998,7 @@ show_params() {
 }
 
 add_reason() {
-  if [ -n "$REASONS" ]; then REASONS="$REASONS；$1"; else REASONS=$1; fi
+  if [ -n "$REASONS" ]; then REASONS="${REASONS}; $1"; else REASONS=$1; fi
 }
 
 # 工具链（生成器/编译器/工具链文件）与缓存不一致时返回 0，并提示将清理缓存
@@ -1000,13 +1008,13 @@ test_toolchain_changed() {
   cache_has_entries "$cf" || return 1
   cached_gen=$(cache_get CMAKE_GENERATOR)
   if [ -n "$cached_gen" ] && [ "$(lower "$cached_gen")" != "$(lower "$GENERATOR")" ]; then
-    add_reason "生成器由「$cached_gen」变为「$GENERATOR」"
+    add_reason "生成器由 ${cached_gen} 变为 ${GENERATOR}"
   fi
   ccxx=$(cache_get CMAKE_CXX_COMPILER)
   ccomp=$(cache_get CMAKE_C_COMPILER)
   cached_fam=$(compiler_family "${ccxx:-$ccomp}")
   if [ -n "$cached_fam" ] && [ "$(lower "$cached_fam")" != "$(lower "$COMPILER")" ]; then
-    add_reason "编译器由「$cached_fam」变为「$COMPILER」"
+    add_reason "编译器由 ${cached_fam} 变为 ${COMPILER}"
   fi
   # 缓存指向的编译器文件已不存在（如工具链被卸载）：即使编译器类别未变也要重配
   cached_raw=${ccxx:-$ccomp}
@@ -1030,7 +1038,7 @@ test_toolchain_changed() {
     add_reason '工具链文件发生变化'
   fi
   if [ -n "$REASONS" ]; then
-    hint "$REASONS，自动清理 CMake 缓存后重新配置"
+    hint "${REASONS}, 自动清理 CMake 缓存后重新配置"
     return 0
   fi
   return 1
@@ -1080,7 +1088,7 @@ invoke_clean_action() {
   if [ "$DRY_RUN" = 1 ]; then return 0; fi
   "$CMAKE_EXE" "$@"
   code=$?
-  if [ "$code" -ne 0 ]; then fail "清理失败（退出码 $code）" "$code"; fi
+  if [ "$code" -ne 0 ]; then fail "清理失败 (退出码 ${code})" "$code"; fi
   ok '清理完成'
 }
 
@@ -1137,7 +1145,7 @@ resolve_target_exe() {
         ;;
     esac
     if [ "$allow_missing" = 1 ]; then return 1; fi
-    fail "未找到 runExe 指定的可执行文件：$raw（已按构建目录/项目根目录查找）"
+    fail "未找到 runExe 指定的可执行文件: ${raw} (已按构建目录/项目根目录查找)"
   fi
 
   # 2. 按目标名查找（支持多级子目录）
@@ -1174,7 +1182,7 @@ EOF
       RESOLVED_EXE="$BUILD_DIR_ABS/$BUILD_TYPE/$exe_name"
       return 0
     fi
-    fail "未在构建目录下找到「$exe_name」（构建目录：$BUILD_DIR_ABS，构建类型：$BUILD_TYPE）。请先构建，或在设置 target / runExe 中指定。"
+    fail "未在构建目录下找到 ${exe_name} (构建目录: ${BUILD_DIR_ABS}, 构建类型: ${BUILD_TYPE}). 请先构建, 或在设置 target / runExe 中指定."
   fi
 
   # 3. 自动探测构建目录下的可执行文件：优先与项目同名，其次位于当前构建类型目录、最新修改
@@ -1274,31 +1282,31 @@ invoke_run_action() {
   fi
 }
 
-# 列出全部进程号
-list_all_pids() {
-  ps -axo pid= 2>/dev/null | tr -d ' ' | grep -E '^[0-9]+$'
-}
-
-# 进程对应的可执行文件绝对路径（取不到时返回非 0）
-process_exe_path() {
-  local pid=$1 p
-  if [ -r "/proc/$pid/exe" ]; then
-    p=$(readlink "/proc/$pid/exe" 2>/dev/null) || p=
-    p=${p% (deleted)}
-    if [ -n "$p" ]; then printf '%s\n' "$p"; return 0; fi
+# 批量列出 <pid>|<可执行文件绝对路径>；避免逐进程调用外部 ps（macOS 上 O(N) 次 ps 会耗时数分钟）
+list_pid_exe_pairs() {
+  if [ -d /proc ]; then
+    local pe pid p
+    for pe in /proc/[0-9]*; do
+      [ -r "$pe/exe" ] || continue
+      pid=${pe#/proc/}
+      p=$(readlink "$pe/exe" 2>/dev/null) || continue
+      p=${p% (deleted)}
+      [ -n "$p" ] && printf '%s|%s\n' "$pid" "$p"
+    done
+  else
+    # BSD/macOS: 两次单列 ps 按行号配对（多列 ps 会把 command 截断到 16 字符）
+    local pids_f cmds_f pid cmd exe
+    pids_f=$(new_temp) || return 1
+    cmds_f=$(new_temp) || return 1
+    ps -axo pid= 2>/dev/null | tr -d ' ' | grep -E '^[0-9]+$' > "$pids_f" || :
+    ps -axo command= 2>/dev/null > "$cmds_f" || :
+    paste -d '|' "$pids_f" "$cmds_f" 2>/dev/null | while IFS='|' read -r pid cmd; do
+      exe=${cmd%% *}
+      case "$exe" in
+        /*) printf '%s|%s\n' "$pid" "$exe" ;;
+      esac
+    done
   fi
-  # macOS 的 ps comm 给出可执行文件路径（Linux 上 comm 只是截断的进程名，不是路径）
-  p=$(ps -p "$pid" -o comm= 2>/dev/null | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
-  case "$p" in
-    /*) printf '%s\n' "$p"; return 0 ;;
-  esac
-  # 兜底：命令行第一个词（仅当它是绝对路径时采用）
-  p=$(ps -p "$pid" -o args= 2>/dev/null | sed -e 's/^[[:space:]]*//')
-  p=${p%% *}
-  case "$p" in
-    /*) printf '%s\n' "$p"; return 0 ;;
-  esac
-  return 1
 }
 
 terminate_process() {
@@ -1315,16 +1323,17 @@ terminate_process() {
 }
 
 invoke_stop_action() {
-  local quiet=${1:-0} exe leaf pid p killed=0 skipped=0
+  local quiet=${1:-0} exe leaf pid p killed=0 skipped=0 pairs_tmp
   banner 'CMake 构建栏：结束进程'
   detail "构建目录：$BUILD_DIR_ABS  构建类型：$BUILD_TYPE"
   resolve_target_exe 1
   exe=$RESOLVED_EXE
   if [ -n "$exe" ]; then
     leaf=$(basename "$exe")
-    for pid in $(list_all_pids); do
+    pairs_tmp=$(new_temp) || fail '无法创建临时文件'
+    list_pid_exe_pairs > "$pairs_tmp"
+    while IFS='|' read -r pid p; do
       [ "$pid" = "$$" ] && continue
-      p=$(process_exe_path "$pid") || continue
       [ -n "$p" ] || continue
       [ "$(basename "$p")" = "$leaf" ] || continue
       # 结束可执行文件路径位于当前构建目录内、或恰好等于解析后目标程序的进程（runExe 可指向构建目录外，如 bin/App.exe）；
@@ -1345,7 +1354,7 @@ invoke_stop_action() {
       else
         skipped=$((skipped + 1))
       fi
-    done
+    done < "$pairs_tmp"
   fi
 
   if [ "$killed" -eq 0 ]; then
